@@ -19,6 +19,12 @@ export const statuses = [
   'En producción',
   'Finalizado',
 ];
+export const collaborationStatuses = [
+  { value: 'searching', label: 'Buscando colaboración' },
+  { value: 'open', label: 'Colaboración acordada · abierta a más propuestas' },
+  { value: 'closed', label: 'Colaboración acordada · cerrada' },
+] as const;
+export type CollaborationSearchStatus = typeof collaborationStatuses[number]['value'];
 
 export type ProjectInput = {
   genreId?: number | null;
@@ -31,6 +37,7 @@ export type ProjectInput = {
   need: string;
   description: string;
   status: string;
+  collaborationStatus?: CollaborationSearchStatus;
   hookStart?: number | null;
   hookEnd?: number | null;
   audio?: ProjectAudio;
@@ -39,6 +46,7 @@ export type ProjectInput = {
 export type Project = Omit<ProjectInput, 'audio'> & {
   id: number;
   publicationStatus?: 'draft' | 'published';
+  collaborationStatus?: CollaborationSearchStatus;
   moderationHidden?:boolean;
   moderationReason?:string;
   publishedAt?: string | null;
@@ -52,6 +60,7 @@ type ProjectRow = {
   moderation_hidden?:boolean;
   moderation_reason?:string;
   publication_status: 'draft' | 'published';
+  collaboration_status?: CollaborationSearchStatus;
   published_at: string | null;
   genre_id: number | null;
   instrument_id: number | null;
@@ -110,6 +119,7 @@ export function validateProject(
   const need = (fields.get('need') ?? '').trim();
   const description = (fields.get('description') ?? '').trim();
   const status = (fields.get('status') ?? '').trim();
+  const collaborationStatus = (fields.get('collaborationStatus') ?? 'searching').trim() as CollaborationSearchStatus;
 
   if (title.length < 3 || title.length > 80) {
     throw new ValidationError(
@@ -155,6 +165,9 @@ export function validateProject(
   if (!statuses.includes(status)) {
     throw new ValidationError('Selecciona un estado válido.');
   }
+  if (!collaborationStatuses.some(item => item.value === collaborationStatus)) {
+    throw new ValidationError('Selecciona un estado de búsqueda válido.');
+  }
 
   const hookStart = parseOptionalNumber(fields, 'hookStart');
   const hookEnd = parseOptionalNumber(fields, 'hookEnd');
@@ -186,6 +199,7 @@ export function validateProject(
     need,
     description,
     status,
+    collaborationStatus,
     hookStart,
     hookEnd,
   };
@@ -208,6 +222,7 @@ function mapProject(row: ProjectRow): Project {
     moderationHidden:row.moderation_hidden??false,
     moderationReason:row.moderation_reason??'',
     publicationStatus: row.publication_status ?? 'draft',
+    collaborationStatus: row.collaboration_status ?? 'searching',
     publishedAt: row.published_at,
     genreId: row.genre_id,
     instrumentId: row.instrument_id,
@@ -270,7 +285,7 @@ export class ProjectModel {
     let query = supabaseAdmin
       .from('projects')
       .select(
-        'moderation_hidden, moderation_reason, publication_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, hook_start, hook_end',
+        'moderation_hidden, moderation_reason, publication_status, collaboration_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, hook_start, hook_end',
       )
       .order('updated_at', { ascending: false });
 
@@ -299,7 +314,7 @@ export class ProjectModel {
     let query = supabaseAdmin
       .from('projects')
       .select(
-        'moderation_hidden, moderation_reason, publication_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, hook_start, hook_end',
+        'moderation_hidden, moderation_reason, publication_status, collaboration_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, hook_start, hook_end',
       )
       .eq('id', id);
 
@@ -365,6 +380,7 @@ export class ProjectModel {
       need: project.need,
       description: project.description,
       status: project.status,
+      collaboration_status: project.collaborationStatus,
       hook_start: project.hookStart ?? null,
       hook_end: project.hookEnd ?? null,
       audio_bytes: audio ? encodeBytea(audio.bytes) : null,
@@ -412,6 +428,7 @@ export class ProjectModel {
       need: project.need,
       description: project.description,
       status: project.status,
+      collaboration_status: project.collaborationStatus,
       hook_start: project.hookStart ?? null,
       hook_end: project.hookEnd ?? null,
       updated_at: new Date().toISOString(),

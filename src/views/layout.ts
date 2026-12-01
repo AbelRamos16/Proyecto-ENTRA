@@ -24,7 +24,7 @@ export function layout(content: string, token: string, section = 'projects', rol
         <a class="masthead__link ${section === 'projects' ? 'masthead__link--active' : ''}" href="/projects">Mis proyectos</a>
         <a class="masthead__link ${section === 'library' ? 'masthead__link--active' : ''}" href="/library">Biblioteca</a><a class="masthead__link ${section === 'profile' ? 'masthead__link--active' : ''}" href="/profile">Mi perfil</a><a class="masthead__link ${section === 'notifications' ? 'masthead__link--active' : ''}" href="/notifications">Avisos</a>
         <a class="masthead__link ${section === 'proposals' ? 'masthead__link--active' : ''}" href="/proposals">Propuestas</a>
-        ${role === 'superadmin' ? `<a class="masthead__link ${section === 'admin' ? 'masthead__link--active' : ''}" href="/admin">Administración</a>` : ''}
+        ${role === 'superadmin' || role === 'admin' ? `<a class="masthead__link ${section === 'admin' ? 'masthead__link--active' : ''}" href="/admin">Administración</a>` : ''}
         <a class="masthead__create" href="/projects/new">
           ${icon}
           <span>Nuevo proyecto</span>

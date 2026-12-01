@@ -6,12 +6,12 @@ import {ValidationError} from '../models/project.ts';
 import {html,readForm} from './project-controller.ts';
 import {layout,escapeHtml as e} from '../views/layout.ts';
 import {feedView} from '../views/feed.ts';
-import {profileView,profileForm,libraryView,notificationsView,reportView,reportsView,artistsDirectory,moderationView} from '../views/community.ts';
+import {profileView,profileForm,libraryView,notificationsView,reportView,reportsView,artistsDirectory,moderationView,collaborationMessagesView} from '../views/community.ts';
 const id=(value:string)=>{const n=Number(value);if(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(n))throw new ValidationError('Identificador inválido.');return n;};
 export async function communityController(req:IncomingMessage,res:ServerResponse,url:URL,model:CommunityModel,catalogs:CatalogModel,user:AuthUser,token:string){
  const path=url.pathname,redirect=(to:string)=>{res.writeHead(303,{Location:to});res.end();};
  try{
-  if(path.startsWith('/admin/reports')&&user.role!=='superadmin'){html(res,'Acceso exclusivo del administrador.',403);return;}
+  if(path.startsWith('/admin/reports')&&!['superadmin','admin'].includes(user.role)){html(res,'Acceso exclusivo del administrador.',403);return;}
   if(req.method==='POST'){
    const fields=await readForm(req);if(fields.get('csrf')!==token){html(res,'Formulario caducado. Recarga la página.',403);return;}
    if(path==='/profile/edit'){
@@ -19,7 +19,8 @@ export async function communityController(req:IncomingMessage,res:ServerResponse
     const items=await catalogs.list();try{await model.saveProfile(user,fields,items);}catch(error){if(!(error instanceof ValidationError))throw error;html(res,profileForm(profile,items,token,user,error.message,fields),422);return;}redirect('/profile');return;
    }
    const saved=path.match(/^\/library\/([1-9]\d*)\/(save|remove)$/);if(saved){await model.saveProject(id(saved[1]),user,saved[2]==='save');redirect('/library?tab=saved');return;}
-   const collaboration=path.match(/^\/collaborations\/([1-9]\d*)$/);if(collaboration){await model.closeCollaboration(id(collaboration[1]),user,fields.get('status')??'');redirect('/library?tab=collaborations');return;}
+   const collaborationMessage=path.match(/^\/collaborations\/([1-9]\d*)\/messages$/);if(collaborationMessage){await model.sendCollaborationMessage(id(collaborationMessage[1]),user,fields.get('message')??'');redirect('/collaborations/'+id(collaborationMessage[1])+'/messages');return;}
+   const collaboration=path.match(/^\/collaborations\/([1-9]\d*)$/);if(collaboration){await model.closeCollaboration(id(collaboration[1]),user,fields.get('status')??'',fields.get('result')??'',fields.get('shareResult')==='true');redirect('/library?tab=collaborations');return;}
    const read=path.match(/^\/notifications(?:\/([1-9]\d*))?\/read$/);if(read){await model.markRead(user,read[1]?id(read[1]):undefined);redirect('/notifications');return;}
 
   const report=path.match(/^\/reports\/project\/([1-9]\d*)$/);if(report){await model.report(id(report[1]),user,fields.get('reason')??'');html(res,layout('<h1>Reporte recibido</h1><p>Administración revisará esta publicación.</p><a class="button" href="/feed">Volver a Descubrir</a>',token,'feed',user.role));return;}
@@ -29,6 +30,7 @@ export async function communityController(req:IncomingMessage,res:ServerResponse
    html(res,'Ruta no encontrada.',404);return;
   }
   if(req.method!=='GET'){res.setHeader('Allow','GET, POST');html(res,'Método no permitido.',405);return;}
+   const collaborationMessages=path.match(/^\/collaborations\/([1-9]\d*)\/messages$/);if(collaborationMessages){html(res,collaborationMessagesView(await model.collaborationMessages(id(collaborationMessages[1]),user),id(collaborationMessages[1]),token,user));return;}
   if(path==='/library'){const tab=url.searchParams.get('tab')==='collaborations'?'collaborations':'saved';html(res,libraryView(tab==='saved'?await model.saved(user):[],tab==='collaborations'?await model.collaborations(user):[],tab,token,user));return;}
   if(path==='/notifications/count'){res.writeHead(200,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify({count:await model.unreadCount(user)}));return;}
   if(path==='/notifications'){html(res,notificationsView(await model.notifications(user),token,user));return;}

@@ -9,14 +9,17 @@ export type ArtistProfile = {
   display_name: string | null;
   bio: string | null;
 };
-export type AdminUser = { id: string; username: string; display_name: string | null; role: 'user' | 'superadmin' };
+export type AdminUser = { id: string; username: string; display_name: string | null; role: 'user' | 'admin' | 'superadmin' };
 export type ManagedRole = AdminUser['role'];
 export function validateManagedRole(role: string): ManagedRole {
-  if (role !== 'user' && role !== 'superadmin') throw new ValidationError('El rol seleccionado no es válido.');
+  if (role !== 'user' && role !== 'admin' && role !== 'superadmin') throw new ValidationError('El rol seleccionado no es válido.');
   return role;
 }
 export function requireAdmin(user: AuthUser) {
-  if (user.role !== 'superadmin') throw new ValidationError('Acceso exclusivo del administrador.');
+  if (user.role !== 'superadmin' && user.role !== 'admin') throw new ValidationError('Acceso exclusivo del administrador.');
+}
+export function requireSuperadmin(user: AuthUser) {
+  if (user.role !== 'superadmin') throw new ValidationError('Esta acción requiere el rol superadministrador.');
 }
 export function validateArtistId(id: string) {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new ValidationError('Artista inválido.');
@@ -29,15 +32,25 @@ export function validateArtistProfile(fields: URLSearchParams) {
   // Lista explícita: nunca se actualizan username, email, contraseña ni rol.
   return { display_name: displayName, bio };
 }
+
+export function validateArtistAccount(fields: URLSearchParams) {
+  const username=(fields.get('username')??'').trim();
+  const email=(fields.get('email')??'').trim().toLowerCase();
+  const password=fields.get('password')??'';
+  if(!/^[A-Za-z0-9_]{3,40}$/.test(username))throw new ValidationError('El usuario debe tener entre 3 y 40 caracteres alfanuméricos o guion bajo.');
+  if(email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new ValidationError('Ingresa un correo electrónico válido.');
+  if(password.length<8||password.length>64||!/[A-Z]/.test(password)||!/[a-z]/.test(password)||!/[0-9]/.test(password)||!/[^A-Za-z0-9\s]/.test(password))throw new ValidationError('La contraseña debe tener mayúscula, minúscula, número y símbolo.');
+  return {username,email,password};
+}
 export class AdminModel extends CatalogModel {
   async users(user: AuthUser): Promise<AdminUser[]> {
-    requireAdmin(user);
+    requireSuperadmin(user);
     const { data, error } = await supabaseAdmin.from('profiles').select('id,username,display_name,role').order('username');
     if (error) throw new Error(`No se pudieron consultar las cuentas: ${error.message}`);
-    return (data ?? []).map(profile => ({ id: profile.id, username: profile.username, display_name: profile.display_name, role: profile.role === 'superadmin' ? 'superadmin' : 'user' }));
+    return (data ?? []).map(profile => ({ id: profile.id, username: profile.username, display_name: profile.display_name, role: profile.role === 'superadmin' ? 'superadmin' : profile.role === 'admin' ? 'admin' : 'user' }));
   }
   async changeUserRole(id: string, role: string, actor: AuthUser): Promise<void> {
-    requireAdmin(actor);
+    requireSuperadmin(actor);
     validateArtistId(id);
     const newRole = validateManagedRole(role);
     if (id === actor.id) throw new ValidationError('No puedes cambiar tu propio rol desde esta pantalla.');
@@ -69,5 +82,29 @@ export class AdminModel extends CatalogModel {
     if (error?.code === '23514') throw new ValidationError('Revisa el nombre artístico y la biografía.');
     if (error) throw new Error(`No se pudo guardar el artista: ${error.message}`);
     return (data?.length ?? 0) > 0;
+  }
+  async createArtist(fields: URLSearchParams, user: AuthUser): Promise<string> {
+    requireSuperadmin(user);
+    const input=validateArtistAccount(fields);
+    const existing=await supabaseAdmin.from('profiles').select('id').eq('username',input.username).maybeSingle();
+    if(existing.error)throw new Error(`No se pudo comprobar el usuario: ${existing.error.message}`);
+    if(existing.data)throw new ValidationError('Ese usuario ya existe.');
+    const created=await supabaseAdmin.auth.admin.createUser({email:input.email,password:input.password,email_confirm:true,user_metadata:{username:input.username,display_name:input.username}});
+    if(created.error){if(/already registered|already exists|duplicate/i.test(created.error.message))throw new ValidationError('Ese correo ya existe.');throw new Error(`No se pudo crear la cuenta: ${created.error.message}`);}
+    if(!created.data.user)throw new Error('Supabase no devolvió la cuenta creada.');
+    const profile=await supabaseAdmin.from('profiles').select('id').eq('id',created.data.user.id).maybeSingle();
+    if(profile.error||!profile.data){await supabaseAdmin.auth.admin.deleteUser(created.data.user.id);throw new Error('No se pudo crear el perfil de la cuenta.');}
+    return created.data.user.id;
+  }
+  async deleteArtist(id:string,user:AuthUser):Promise<boolean>{
+    requireSuperadmin(user);
+    validateArtistId(id);
+    if(id===user.id)throw new ValidationError('No puedes eliminar tu propia cuenta.');
+    const artist=await supabaseAdmin.from('profiles').select('id,role').eq('id',id).neq('role','superadmin').maybeSingle();
+    if(artist.error)throw new Error(`No se pudo comprobar la cuenta: ${artist.error.message}`);
+    if(!artist.data)return false;
+    const removed=await supabaseAdmin.auth.admin.deleteUser(id);
+    if(removed.error)throw new Error(`No se pudo eliminar la cuenta: ${removed.error.message}`);
+    return true;
   }
 }

@@ -65,7 +65,7 @@ export function createApp(deps: { model?: ProjectModel; userModel?: UserModel; a
   app.use('/proposals',async(req,res)=>{await proposalController(req,res,new URL(req.originalUrl,'http://localhost'),proposalModel,res.locals.user,res.locals.session.csrfToken);});
   app.use(['/profile','/artists','/discover','/library','/collaborations','/notifications','/reports','/admin/reports'],async(req,res)=>{await communityController(req,res,new URL(req.originalUrl,'http://localhost'),communityModel,catalogModel,res.locals.user,res.locals.session.csrfToken);});
   app.use('/admin', async (req, res) => {
-    if (res.locals.user.role !== 'superadmin') { res.status(403).send('Acceso exclusivo del administrador.'); return; }
+    if (!['superadmin','admin'].includes(res.locals.user.role)) { res.status(403).send('Acceso exclusivo del administrador.'); return; }
     await adminController(req, res, new URL(req.originalUrl, 'http://localhost'), adminModel, res.locals.user, res.locals.session.csrfToken, model, catalogModel);
   });
   app.use(async (req, res) => {

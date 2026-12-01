@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AdminModel } from '../models/admin.ts';
-import { requireAdmin, validateArtistId } from '../models/admin.ts';
+import { requireAdmin, requireSuperadmin, validateArtistId } from '../models/admin.ts';
 import type { AuthUser } from '../models/user.ts';
 import { ProjectModel, ValidationError } from '../models/project.ts';
 import { CatalogModel } from '../models/catalog.ts';
 import { html, readForm, projectController } from './project-controller.ts';
 import { adminView } from '../views/admin.ts';
 import { adminLayout } from '../views/admin-shell.ts';
-import { artistsView, artistView, adminProjectsView, adminUsersView } from '../views/admin-management.ts';
+import { artistsView, artistView, adminProjectsView, adminUsersView, artistCreateView, artistDeleteView } from '../views/admin-management.ts';
 
 export async function adminController(req: IncomingMessage, res: ServerResponse, url: URL, model: AdminModel, user: AuthUser, token: string, projects: ProjectModel, catalogs: CatalogModel) {
   requireAdmin(user);
@@ -47,6 +47,24 @@ export async function adminController(req: IncomingMessage, res: ServerResponse,
   }
   if (req.method === 'GET' && url.pathname === '/admin/artists') {
     html(res, artistsView(await model.artists(user), await projects.list(user), token, (url.searchParams.get('q') ?? '').slice(0,80))); return;
+  }
+  if (url.pathname === '/admin/artists/new') {
+    if (req.method === 'GET') { html(res, artistCreateView(token)); return; }
+    if (req.method === 'POST') {
+      let fields: URLSearchParams|undefined;
+      try { fields=await readForm(req); if(fields.get('csrf')!==token){html(res,'Formulario caducado.',403);return;} await model.createArtist(fields,user); res.writeHead(303,{Location:'/admin/artists?saved=1'});res.end(); }
+      catch(error){if(!(error instanceof ValidationError))throw error;html(res,artistCreateView(token,error.message,true,fields),422);}
+      return;
+    }
+  }
+  const artistDeleteMatch=url.pathname.match(/^\/admin\/artists\/([^/]+)\/delete$/);
+  if(artistDeleteMatch){
+    requireSuperadmin(user);
+    const id=artistDeleteMatch[1];
+    try{validateArtistId(id);}catch{notFound();return;}
+    const artist=await model.artist(id,user);if(!artist){notFound();return;}
+    if(req.method==='GET'){html(res,artistDeleteView(artist,token));return;}
+    if(req.method==='POST'){try{const fields=await readForm(req);if(fields.get('csrf')!==token){html(res,'Formulario caducado.',403);return;}if(!await model.deleteArtist(id,user)){notFound();return;}res.writeHead(303,{Location:'/admin/artists?saved=1'});res.end();}catch(error){if(!(error instanceof ValidationError))throw error;html(res,artistDeleteView(artist,token)+`<p class="notice notice--error">${error.message}</p>`,422);}return;}
   }
   const artistMatch = url.pathname.match(/^\/admin\/artists\/([^/]+)$/);
   if (artistMatch) {

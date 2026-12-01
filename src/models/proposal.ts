@@ -13,7 +13,7 @@ export async function validateProposalAudio(file:File){
   return {bytes,duration,mime};
  }catch{throw new ValidationError('La propuesta debe ser un WAV o MP3 válido de 0,5 a 60 segundos.');}
 }
-export type Proposal={id:number;project_id:number;applicant_id:string;recipient_id:string;message:string;audio_mime:string|null;audio_duration:number|null;status:'pending'|'accepted'|'rejected';created_at:string;projects:{title:string}|null;artist_name?:string};
+export type Proposal={id:number;project_id:number;applicant_id:string;recipient_id:string;message:string;audio_mime:string|null;audio_duration:number|null;status:'pending'|'accepted'|'rejected'|'withdrawn';created_at:string;projects:{title:string}|null;artist_name?:string};
 export class ProposalModel{
  async create(project:number,user:AuthUser,message:string,file?:File){
   message=message.trim();if(message.length<5||message.length>1000)throw new ValidationError('Describe tu aporte en entre 5 y 1000 caracteres.');
@@ -42,5 +42,10 @@ export class ProposalModel{
   if(!['accepted','rejected'].includes(status))throw new ValidationError('Decisión inválida.');
   const {data,error}=await db.from('entra_proposals').update({status,decided_at:new Date().toISOString()}).eq('id',id).eq('recipient_id',user.id).eq('status','pending').select('id');
   if(error)throw new Error('No se pudo actualizar la propuesta.');return !!data?.length;
+ }
+ async withdraw(id:number,user:AuthUser){
+  const {data,error}=await db.from('entra_proposals').update({status:'withdrawn',decided_at:new Date().toISOString()}).eq('id',id).eq('applicant_id',user.id).eq('status','pending').select('id');
+  if(error)throw new Error('No se pudo retirar la propuesta.');
+  return !!data?.length;
  }
 }
