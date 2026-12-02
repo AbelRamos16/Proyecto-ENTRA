@@ -5,14 +5,33 @@ import {validateArtistProfile,requireAdmin} from './admin.ts';
 import type {AuthUser} from './user.ts';
 import type {CatalogItem} from './catalog.ts';
 import type {FeedItem} from './feed.ts';
+import {AudioStorage} from './audio-storage.ts';
+import {getFeaturedJamendoInstrumentals} from '../services/jamendo.ts';
+import {parseBuffer} from 'music-metadata';
+
+const audioStorage=new AudioStorage();
 
 export type PublicProfile={
+ avatarUrl?:string|null;
  id:string;
  username:string;
  display_name:string|null;
  bio:string|null;
  instrument_ids:number[];
  genre_ids:number[];
+ avatar_path?:string|null;
+ banner_path?:string|null;
+ account_type?:'artist'|'label';
+ label_name?:string;
+ label_website?:string;
+};
+
+export type ProfileProject={
+ id:number; title:string; genre:string; bpm:number; musical_key:string;
+ need:string; description:string; status:string; publication_status:'draft'|'published';
+ collaboration_status:'searching'|'open'|'closed'; owner_id:string; username:string;
+ artist_name:string; hook_start:number|null; hook_end:number|null; published_at:string|null;
+ moderation_hidden:boolean;
 };
 
 export type Collaboration={
@@ -26,9 +45,23 @@ export type Collaboration={
  result_note:string;
  share_result:boolean;
  closed_at:string|null;
+ result_title?:string;
+ result_link?:string;
+ result_audio_path?:string|null;
+ result_audio_mime?:string|null;
+ result_label_id?:string|null;
+ result_label_name?:string;
+ artist_completed?:boolean;
+ collaborator_completed?:boolean;
+ artist_share_result?:boolean;
+ collaborator_share_result?:boolean;
  projects:{title:string}|null;
  counterpart_name?:string;
  counterpart_username?:string;
+ result_participants?:{id:string;username:string;display_name:string|null;avatar_url:string|null}[];
+ result_likes?:number;
+ result_liked_by_me?:boolean;
+ result_comments?:{id:number;user_id:string;body:string;created_at:string;username:string;display_name:string|null;avatar_url:string|null}[];
 };
 
 export type CollaborationMessage={
@@ -42,6 +75,7 @@ export type CollaborationMessage={
 
 export type Notification={
  id:number;
+ project_id:number|null;
  kind:string;
  message:string;
  read_at:string|null;
@@ -94,7 +128,7 @@ export class CommunityModel{
  async artists(){
   const {data,error}=await db
    .from('profiles')
-   .select('id,username,display_name,bio,instrument_ids,genre_ids')
+   .select('id,username,display_name,bio,instrument_ids,genre_ids,avatar_path,banner_path,account_type,label_name,label_website')
    .order('username')
    .limit(100);
 
@@ -107,7 +141,7 @@ export class CommunityModel{
 
   const {data,error}=await db
    .from('profiles')
-   .select('id,username,display_name,bio,instrument_ids,genre_ids')
+   .select('id,username,display_name,bio,instrument_ids,genre_ids,avatar_path,banner_path,account_type,label_name,label_website')
    .eq('username',username)
    .maybeSingle();
 
@@ -117,9 +151,15 @@ export class CommunityModel{
 
  async saveProfile(user:AuthUser,fields:URLSearchParams,items:CatalogItem[]){
   const input=validatePreferences(fields,items);
+  const accountType=fields.get('accountType')==='label'?'label':'artist';
+  const labelName=(fields.get('labelName')??'').trim();
+  const labelWebsite=(fields.get('labelWebsite')??'').trim();
+  if(accountType==='label'&&!labelName)throw new ValidationError('Escribe el nombre de la discográfica.');
+  if(labelName.length>100)throw new ValidationError('El nombre de la discográfica supera 100 caracteres.');
+  if(labelWebsite){try{const link=new URL(labelWebsite);if(!['http:','https:'].includes(link.protocol)||labelWebsite.length>300)throw new Error();}catch{throw new ValidationError('El enlace de la discográfica debe ser una URL http o https.');}}
   const {error}=await db
    .from('profiles')
-   .update(input)
+   .update({...input,account_type:accountType,label_name:accountType==='label'?labelName:'',label_website:accountType==='label'?labelWebsite:''})
    .eq('id',user.id);
 
   if(error?.code==='23514'){
@@ -127,6 +167,72 @@ export class CommunityModel{
   }
 
   check(error);
+ }
+
+ async profileProjects(ownerId:string,includeDrafts=false):Promise<ProfileProject[]>{
+  let query=db.from('projects')
+   .select('id,title,genre,bpm,musical_key,need,description,status,publication_status,collaboration_status,owner_id,hook_start,hook_end,published_at,moderation_hidden,profiles!projects_owner_id_fkey(username,display_name)')
+   .eq('owner_id',ownerId)
+   .eq('moderation_hidden',false)
+   .order('updated_at',{ascending:false})
+   .limit(100);
+  if(!includeDrafts)query=query.eq('publication_status','published');
+  const {data,error}=await query;
+  check(error);
+  return (data??[]).map((p:any)=>{
+   const u=Array.isArray(p.profiles)?p.profiles[0]:p.profiles;
+   return {...p,username:u?.username??'artista',artist_name:u?.display_name||u?.username||'Artista'} as ProfileProject;
+  });
+ }
+
+ async saveProfileMedia(user:AuthUser,fields:URLSearchParams,items:CatalogItem[],media:{avatar?:File;banner?:File;removeAvatar?:boolean;removeBanner?:boolean}){
+  const bucket='entra-artist-media';
+  const uploaded:string[]=[];
+  const current=await this.profile(user.username);
+  if(!current)throw new ValidationError('Perfil no encontrado.');
+  const next={avatar_path:media.removeAvatar?null:current.avatar_path,banner_path:media.removeBanner?null:current.banner_path};
+  const saveImage=async(file:File|undefined,kind:'avatar'|'banner')=>{
+   if(!file||file.size===0)return;
+   if(file.size>5*1024*1024)throw new ValidationError('Cada imagen debe pesar 5 MB o menos.');
+   const bytes=Buffer.from(await file.arrayBuffer());
+   const mime=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png'
+    :bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff?'image/jpeg'
+    :bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'?'image/webp':'';
+   if(!mime)throw new ValidationError('Usa una imagen PNG, JPG o WebP válida.');
+   const extension=mime==='image/png'?'png':mime==='image/jpeg'?'jpg':'webp';
+   const path=user.id+'/'+kind+'-'+crypto.randomUUID()+'.'+extension;
+   const {error}=await db.storage.from(bucket).upload(path,bytes,{contentType:mime,upsert:false,cacheControl:'3600'});
+   if(error)throw new Error('No se pudo guardar la imagen del perfil. '+error.message);
+   uploaded.push(path);
+   if(kind==='avatar')next.avatar_path=path;else next.banner_path=path;
+  };
+  try{
+   await saveImage(media.avatar,'avatar');
+   await saveImage(media.banner,'banner');
+   const input=validatePreferences(fields,items);
+   const accountType=fields.get('accountType')==='label'?'label':'artist';
+   const labelName=(fields.get('labelName')??'').trim();
+   const labelWebsite=(fields.get('labelWebsite')??'').trim();
+   if(accountType==='label'&&!labelName)throw new ValidationError('Escribe el nombre de la discográfica.');
+   if(labelName.length>100)throw new ValidationError('El nombre de la discográfica supera 100 caracteres.');
+   if(labelWebsite){try{const link=new URL(labelWebsite);if(!['http:','https:'].includes(link.protocol)||labelWebsite.length>300)throw new Error();}catch{throw new ValidationError('El enlace de la discográfica debe ser una URL http o https.');}}
+   const {error}=await db.from('profiles').update({...input,...next,account_type:accountType,label_name:accountType==='label'?labelName:'',label_website:accountType==='label'?labelWebsite:''}).eq('id',user.id);
+   if(error?.code==='23514')throw new ValidationError('Revisa las opciones de tu perfil.');
+   check(error);
+   const removed=[
+    media.removeAvatar||media.avatar?current.avatar_path:null,
+    media.removeBanner||media.banner?current.banner_path:null
+   ].filter((p):p is string=>Boolean(p));
+   if(removed.length)await db.storage.from(bucket).remove(removed);
+  }catch(error){
+   if(uploaded.length)await db.storage.from(bucket).remove(uploaded);
+   throw error;
+  }
+ }
+
+ mediaUrl(path:string|null|undefined){
+  if(!path)return null;
+  return db.storage.from('entra-artist-media').getPublicUrl(path).data.publicUrl;
  }
 
  async publications(owner?:string,ids?:number[]){
@@ -166,7 +272,10 @@ export class CommunityModel{
    .limit(100);
 
   check(error);
-  return this.publications(undefined,(data??[]).map(r=>r.project_id));
+  const items=await this.publications(undefined,(data??[]).map(r=>r.project_id));
+  const demos=items.filter(item=>/^entra\.demo\.\d+@example\.com$/i.test(item.username));
+  if(demos.length)try{const tracks=await getFeaturedJamendoInstrumentals();if(tracks.length)for(const item of demos){const track=tracks[Math.abs(item.id)%tracks.length];item.demoInstrumental=track;const hookLength=Math.min(12,Math.max(1,track.duration));item.hook_start=Math.min(Number(item.hook_start)||0,Math.max(0,track.duration-hookLength));item.hook_end=Math.min(track.duration,item.hook_start+hookLength);}}catch{/* La biblioteca conserva la publicación aunque falle el catálogo. */}
+  return items;
  }
 
  async saveProject(id:number,user:AuthUser,save:boolean){
@@ -208,7 +317,7 @@ export class CommunityModel{
  async collaborations(user:AuthUser){
   const {data,error}=await db
    .from('entra_collaborations')
-   .select('id,proposal_id,project_id,artist_id,collaborator_id,status,created_at,result_note,share_result,closed_at,projects(title)')
+   .select('id,proposal_id,project_id,artist_id,collaborator_id,status,created_at,result_note,share_result,closed_at,result_title,result_link,result_audio_path,result_audio_mime,result_label_id,artist_completed,collaborator_completed,artist_share_result,collaborator_share_result,projects(title)')
    .or('artist_id.eq.'+user.id+',collaborator_id.eq.'+user.id)
    .order('created_at',{ascending:false})
    .limit(100);
@@ -232,6 +341,9 @@ export class CommunityModel{
 
   check(names.error);
 
+  const labelIds=[...new Set(rows.flatMap(row=>row.result_label_id?[row.result_label_id]:[]))];
+  const labels=labelIds.length?await db.from('profiles').select('id,label_name,username').in('id',labelIds):{data:[],error:null};
+  check(labels.error);
   return rows.map(c=>{
    const artist=names.data?.find(
     a=>a.id===(c.artist_id===user.id?c.collaborator_id:c.artist_id)
@@ -240,14 +352,15 @@ export class CommunityModel{
    return {
     ...c,
     counterpart_name:artist?.display_name||artist?.username||'Artista',
-    counterpart_username:artist?.username
+    counterpart_username:artist?.username,
+    result_label_name:labels.data?.find(label=>label.id===c.result_label_id)?.label_name||labels.data?.find(label=>label.id===c.result_label_id)?.username||''
    };
   });
  }
 
  // NUEVO: resultados de colaboraciones que se pueden mostrar
  // en el perfil público de cualquiera de los dos participantes.
- async sharedCollaborationResults(profileId:string):Promise<Collaboration[]>{
+ async sharedCollaborationResults(profileId:string,currentUserId:string):Promise<Collaboration[]>{
   const {data,error}=await db
    .from('entra_collaborations')
    .select(`
@@ -261,6 +374,7 @@ export class CommunityModel{
     result_note,
     share_result,
     closed_at,
+    result_title,result_link,result_audio_path,result_audio_mime,result_label_id,artist_completed,collaborator_completed,artist_share_result,collaborator_share_result,
     projects(title)
    `)
    .eq('status','completed')
@@ -271,7 +385,59 @@ export class CommunityModel{
 
   check(error);
 
-  return (data??[]) as unknown as Collaboration[];
+  const rows=(data??[]) as unknown as Collaboration[];
+  if(!rows.length)return rows;
+  const collaborationIds=rows.map(row=>row.id);
+  const profileIds=[...new Set(rows.flatMap(row=>[row.artist_id,row.collaborator_id]))];
+  const [likes,comments,labels]=await Promise.all([
+   db.from('entra_collaboration_likes').select('collaboration_id,user_id').in('collaboration_id',collaborationIds),
+   db.from('entra_collaboration_comments').select('id,collaboration_id,user_id,body,created_at').in('collaboration_id',collaborationIds).order('created_at',{ascending:true}),
+   (()=>{const labelIds=[...new Set(rows.flatMap(row=>row.result_label_id?[row.result_label_id]:[]))];return labelIds.length?db.from('profiles').select('id,label_name,username').in('id',labelIds):Promise.resolve({data:[],error:null});})()
+  ]);
+  check(likes.error);check(comments.error);check(labels.error);
+  const allProfileIds=[...new Set([...profileIds,...(comments.data??[]).map(comment=>comment.user_id)])];
+  const people=await db.from('profiles').select('id,username,display_name,avatar_path,label_name').in('id',allProfileIds);
+  check(people.error);
+  return rows.map(row=>{
+   const participants=profileIds.filter(personId=>personId===row.artist_id||personId===row.collaborator_id).map(personId=>people.data?.find(person=>person.id===personId)).filter((person):person is NonNullable<typeof person>=>Boolean(person)).map(person=>({id:person.id,username:person.username,display_name:person.display_name,avatar_url:this.mediaUrl(person.avatar_path)}));
+   const rowLikes=(likes.data??[]).filter(like=>like.collaboration_id===row.id);
+   const rowComments=(comments.data??[]).filter(comment=>comment.collaboration_id===row.id).map(comment=>{const author=people.data?.find(person=>person.id===comment.user_id);return {id:comment.id,user_id:comment.user_id,body:comment.body,created_at:comment.created_at,username:author?.username??'artista',display_name:author?.display_name??null,avatar_url:this.mediaUrl(author?.avatar_path)};});
+   const label=labels.data?.find(item=>item.id===row.result_label_id);
+   return {...row,result_label_name:label?.label_name||label?.username||'',result_participants:participants,result_likes:rowLikes.length,result_liked_by_me:rowLikes.some(like=>like.user_id===currentUserId),result_comments:rowComments};
+  });
+ }
+
+ async toggleResultLike(id:number,user:AuthUser){
+  const access=await db.from('entra_collaborations').select('id').eq('id',id).eq('status','completed').eq('share_result',true).maybeSingle();
+  check(access.error);if(!access.data)throw new ValidationError('Este resultado no está disponible.');
+  const existing=await db.from('entra_collaboration_likes').select('collaboration_id').eq('collaboration_id',id).eq('user_id',user.id).maybeSingle();
+  check(existing.error);
+  if(existing.data){const removed=await db.from('entra_collaboration_likes').delete().eq('collaboration_id',id).eq('user_id',user.id);check(removed.error);}
+  else{const added=await db.from('entra_collaboration_likes').insert({collaboration_id:id,user_id:user.id});check(added.error);}
+ }
+
+ async addResultComment(id:number,user:AuthUser,body:string){
+  const message=body.trim();if(!message||message.length>1000)throw new ValidationError('El comentario debe tener entre 1 y 1000 caracteres.');
+  const access=await db.from('entra_collaborations').select('id').eq('id',id).eq('status','completed').eq('share_result',true).maybeSingle();
+  check(access.error);if(!access.data)throw new ValidationError('Este resultado no está disponible.');
+  const added=await db.from('entra_collaboration_comments').insert({collaboration_id:id,user_id:user.id,body:message});check(added.error);
+ }
+
+ async createReleaseUploadTicket(id:number,user:AuthUser,fileName:string,mimeType:string){
+  const access=await db.from('entra_collaborations').select('id').eq('id',id).eq('status','active').or('artist_id.eq.'+user.id+',collaborator_id.eq.'+user.id).maybeSingle();
+  check(access.error);if(!access.data)throw new ValidationError('Solo los participantes pueden preparar el resultado.');
+  return audioStorage.createUploadTicket(user.id,'releases',fileName,mimeType);
+ }
+
+ async sharedResultAudio(id:number){
+  const row=await db.from('entra_collaborations').select('result_audio_path,result_audio_mime').eq('id',id).eq('status','completed').eq('share_result',true).maybeSingle();
+  check(row.error);if(!row.data?.result_audio_path)return undefined;
+  return {bytes:await audioStorage.download(row.data.result_audio_path),mime:row.data.result_audio_mime||'audio/mpeg'};
+ }
+
+ async labels(){
+  const {data,error}=await db.from('profiles').select('id,label_name,username').eq('account_type','label').order('label_name').limit(100);
+  check(error);return data??[];
  }
 
  async closeCollaboration(
@@ -279,17 +445,43 @@ export class CommunityModel{
   user:AuthUser,
   status:string,
   resultNote='',
-  shareResult=false
+  shareResult=false,
+  resultTitle='',
+  resultLink='',
+  resultAudioPath='',
+  resultAudioName='',
+  labelId=''
  ){
   if(!['completed','cancelled'].includes(status)){
    throw new ValidationError('Selecciona un estado válido.');
   }
 
-  const result=resultNote.trim()||
-   (status==='completed'?'Colaboración completada.':'Colaboración cancelada.');
+  const result=resultNote.trim()||'Colaboración cancelada.';
 
-  if(status==='completed'&&result.length<10){
+  if(status==='completed'&&resultNote.trim()&&result.length<10){
    throw new ValidationError('Registra qué ocurrió en al menos 10 caracteres.');
+  }
+
+  resultTitle=resultTitle.trim();resultLink=resultLink.trim();
+  if(resultTitle.length>120)throw new ValidationError('El título del resultado no puede superar 120 caracteres.');
+  if(resultLink){try{const link=new URL(resultLink);if(!['http:','https:'].includes(link.protocol)||resultLink.length>1000)throw new Error();}catch{throw new ValidationError('El enlace del resultado debe ser una URL http o https.');}}
+  if(resultAudioPath&&!resultAudioPath.startsWith('releases/'+user.id+'/'))throw new ValidationError('El audio del resultado no pertenece a tu cuenta.');
+  if(labelId){const label=await db.from('profiles').select('id').eq('id',labelId).eq('account_type','label').maybeSingle();check(label.error);if(!label.data)throw new ValidationError('Selecciona una discográfica válida.');}
+  if(resultAudioPath){
+   const bytes=await audioStorage.download(resultAudioPath);
+   try{const meta=await parseBuffer(bytes,{size:bytes.length},{duration:true}),mime=meta.format.container==='WAVE'?'audio/wav':meta.format.codec?.includes('Layer 3')?'audio/mpeg':'';if(bytes.length>10*1024*1024||!meta.format.duration||meta.format.duration>600||!mime||mime!==(resultAudioName.toLowerCase().endsWith('.wav')?'audio/wav':'audio/mpeg'))throw new Error();}
+   catch{await audioStorage.remove([resultAudioPath]);throw new ValidationError('El resultado debe ser un audio WAV o MP3 válido de hasta 10 minutos.');}
+  }
+
+  if(status==='completed'){
+   const {data,error}=await db.rpc('entra_confirm_collaboration_completion',{
+    p_actor:user.id,p_collaboration:id,p_result_note:resultNote.trim(),p_share_result:shareResult,
+    p_result_title:resultTitle,p_result_link:resultLink,p_audio_path:resultAudioPath||null,
+    p_audio_mime:resultAudioPath?(resultAudioName.toLowerCase().endsWith('.wav')?'audio/wav':'audio/mpeg'):null,
+    p_label_id:labelId||null
+   });
+   if(error?.code==='22023'||error?.code==='42501'||error?.code==='P0002')throw new ValidationError(error.message);
+   check(error);return data as 'waiting'|'completed';
   }
 
   const {data,error}=await db
@@ -297,7 +489,12 @@ export class CommunityModel{
    .update({
     status,
     result_note:result,
-    share_result:shareResult
+    share_result:shareResult,
+    result_title:resultTitle,
+    result_link:resultLink,
+    result_audio_path:resultAudioPath||null,
+    result_audio_mime:resultAudioPath?(resultAudioName.toLowerCase().endsWith('.wav')?'audio/wav':'audio/mpeg'):null,
+    result_label_id:labelId||null
    })
    .eq('id',id)
    .eq('status','active')
@@ -404,13 +601,13 @@ export class CommunityModel{
   return count??0;
  }
 
- async notifications(user:AuthUser){
+ async notifications(user:AuthUser,limit=100){
   const {data,error}=await db
    .from('entra_notifications')
-   .select('id,kind,message,read_at,created_at')
+   .select('id,project_id,kind,message,read_at,created_at')
    .eq('user_id',user.id)
    .order('created_at',{ascending:false})
-   .limit(100);
+   .limit(Math.max(1,Math.min(100,limit)));
 
   check(error);
   return data as Notification[];

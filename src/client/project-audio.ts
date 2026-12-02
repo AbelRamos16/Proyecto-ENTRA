@@ -2,9 +2,35 @@ const fileInput = document.querySelector<HTMLInputElement>('[data-audio-file]');
 const preview = document.querySelector<HTMLAudioElement>('[data-preview-audio]');
 const message = document.querySelector<HTMLElement>('[data-audio-message]');
 let previewUrl: string | undefined;
+const projectForm=fileInput?.form;
+const audioPath=document.querySelector<HTMLInputElement>('[data-audio-path]');
+const audioName=document.querySelector<HTMLInputElement>('[data-audio-name]');
+const jamendoId=document.querySelector<HTMLInputElement>('[data-jamendo-id]');
+let uploadTask:Promise<void>|null=null;
+let uploadGeneration=0;
+async function uploadProjectAudio(file:File,generation:number){
+ if(!fileInput||!message)return;
+ message.textContent='Preparando la subida segura…';
+ const csrf=projectForm?.querySelector<HTMLInputElement>('input[name=\"csrf\"]')?.value??'';
+ const ticketResponse=await fetch('/audio-upload-ticket',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf,fileName:file.name,mimeType:file.type||'audio/mpeg'})});
+ const ticket=await ticketResponse.json() as {error?:string;signedUrl?:string;token?:string;path?:string;publicKey?:string};
+ if(!ticketResponse.ok||!ticket.signedUrl||!ticket.path||!ticket.publicKey)throw new Error(ticket.error||'No se pudo preparar la subida.');
+ message.textContent='Subiendo demo a Supabase Storage…';
+ const uploaded=await fetch(ticket.signedUrl,{method:'PUT',headers:{apikey:ticket.publicKey,'x-upsert':'false','cache-control':'3600','content-type':'audio/mpeg'},body:file});
+ if(!uploaded.ok)throw new Error('Supabase Storage rechazó el audio. Revisa que la migración de Storage esté aplicada.');
+ if(generation!==uploadGeneration)return;
+ if(audioPath)audioPath.value=ticket.path;
+ if(audioName)audioName.value=file.name.slice(0,160);
+ message.textContent='Demo lista en Storage. Duración: '+(preview?.duration&&!Number.isNaN(preview.duration)?preview.duration.toFixed(1)+' segundos.':'marca el hook para continuar.');
+}
 fileInput?.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   if (!file || !preview) return;
+  const generation=++uploadGeneration;
+  if(audioPath)audioPath.value='';
+  if(audioName)audioName.value='';
+  if(jamendoId)jamendoId.value='';
+  delete preview.dataset.jamendoSource;
   if (file.size > 10 * 1024 * 1024 || !/\.mp3$/i.test(file.name)) {
     fileInput.value = '';
     if (message) message.textContent = 'Selecciona un MP3 de hasta 10 MB.';
@@ -13,6 +39,17 @@ fileInput?.addEventListener('change', () => {
   if (previewUrl) URL.revokeObjectURL(previewUrl);
   previewUrl = URL.createObjectURL(file);
   preview.src = previewUrl; preview.hidden = false;
+  uploadTask=uploadProjectAudio(file,generation).catch(error=>{
+    if(generation===uploadGeneration&&message)message.textContent=error instanceof Error?error.message:'No se pudo subir la demo.';
+  }).finally(()=>{if(generation===uploadGeneration)uploadTask=null;});
+});
+projectForm?.addEventListener('submit',async event=>{
+ if(!fileInput?.files?.length||audioPath?.value)return;
+ event.preventDefault();
+ const pending=uploadTask;
+ if(!pending){if(message)message.textContent='Espera a que termine la subida o vuelve a seleccionar el MP3.';return;}
+ await pending;
+ if(audioPath?.value)projectForm.requestSubmit();
 });
 preview?.addEventListener('loadedmetadata', () => {
   if (message) message.textContent = `Duración: ${preview.duration.toFixed(1)} segundos.`;
@@ -110,6 +147,12 @@ async function loadWaveform() {
   if (!preview || !selector || !startInput || !endInput) return;
   const currentGeneration = ++generation;
   selector.hidden = true;
+  if(jamendoId?.value){
+    duration=Math.floor(Math.min(600,preview.duration)*10)/10;
+    if(duration>0){startInput.required=endInput.required=true;startInput.max=endInput.max=String(duration);if(!endInput.value||Number(endInput.value)>duration||Number(startInput.value)>=Number(endInput.value)){startInput.value='0';endInput.value=String(Math.min(15,duration));}}
+    if(message)message.textContent='Instrumental cargado. Usa el reproductor y define el hook escribiendo inicio y fin en segundos.';
+    return;
+  }
   if (message) message.textContent = 'Preparando la onda…';
   let audioContext: AudioContext | undefined;
   try {

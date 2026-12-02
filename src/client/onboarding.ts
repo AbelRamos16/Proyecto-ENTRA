@@ -1,6 +1,7 @@
 const welcome = document.querySelector<HTMLDialogElement>('#welcome');
 
 if (welcome) {
+  const onboardingKey = `entra:onboarding:completed:${welcome.dataset.onboardingUser || 'account'}`;
   const next = welcome.querySelector<HTMLButtonElement>('[data-next]')!;
   const skip = welcome.querySelector<HTMLButtonElement>('[data-skip]')!;
   const title = welcome.querySelector<HTMLElement>('#welcome-title')!;
@@ -20,6 +21,7 @@ if (welcome) {
     welcome!.dataset.step = String(step);
   }
   function close() {
+    try { localStorage.setItem(onboardingKey, '1'); } catch { /* El flujo sigue disponible si el almacenamiento está bloqueado. */ }
     welcome!.close();
     document.querySelector<HTMLInputElement>('input[name="title"]')?.focus();
   }
@@ -27,5 +29,7 @@ if (welcome) {
   next.addEventListener('click', () => { if (step === steps.length - 1) close(); else { step++; render(); } });
   skip.addEventListener('click', close);
   welcome.addEventListener('cancel', event => { event.preventDefault(); close(); });
-  if (!document.querySelector('[role="alert"]')) open();
+  let completed = false;
+  try { completed = localStorage.getItem(onboardingKey) === '1'; } catch { /* Sin almacenamiento local se conserva el onboarding normal. */ }
+  if (!completed && !document.querySelector('[role="alert"]')) open();
 }

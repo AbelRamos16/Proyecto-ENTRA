@@ -17,12 +17,14 @@ import { AdminModel } from './models/admin.ts';
 import { adminController } from './controllers/admin-controller.ts';
 import { projectController, html } from './controllers/project-controller.ts';
 import { authController } from './controllers/auth-controller.ts';
+import {env} from './config/env.ts';
 function sessionCookie(header = '') {
   const part = header.split(';').map(s => s.trim()).find(s => s.startsWith('entra_session='));
   try { return part ? decodeURIComponent(part.slice('entra_session='.length)) : undefined; }
   catch { return undefined; }
 }
 export function createApp(deps: { model?: ProjectModel; userModel?: UserModel; adminModel?: AdminModel; catalogModel?: CatalogModel; feedModel?: FeedModel; proposalModel?: ProposalModel; communityModel?:CommunityModel } = {}) {
+  const supabaseOrigin=new URL(env.supabaseUrl).origin;
   const communityModel=deps.communityModel??new CommunityModel();
   const proposalModel=deps.proposalModel??new ProposalModel();
   const feedModel = deps.feedModel ?? new FeedModel();
@@ -34,11 +36,11 @@ export function createApp(deps: { model?: ProjectModel; userModel?: UserModel; a
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use((_req, res, next) => {
-    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self' blob:; connect-src 'self' blob:; font-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'none'; img-src 'self' https: " + supabaseOrigin + "; media-src 'self' https: blob: " + supabaseOrigin + "; connect-src 'self' blob: " + supabaseOrigin + "; font-src 'self'; style-src 'self'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Cache-Control', 'no-store'); next();
   });
   app.get('/health', (_req, res) => { res.json({ status: 'ok' }); });
-  for (const name of ['onboarding', 'password-feedback', 'project-audio', 'catalog-selects', 'feed', 'proposal-recorder', 'community']) {
+  for (const name of ['onboarding', 'password-feedback', 'project-audio', 'catalog-selects', 'feed', 'proposal-recorder', 'community', 'studio', 'navigation']) {
     app.get(`/${name}.js`, (_req, res) => {
       res.type('text/javascript').send(stripTypeScriptTypes(readFileSync(new URL(`./client/${name}.ts`, import.meta.url), 'utf8')));
     });
