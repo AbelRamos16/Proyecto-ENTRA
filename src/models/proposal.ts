@@ -68,9 +68,13 @@ export class ProposalModel{
   return data as number;
  }
  async list(user:AuthUser){
-  const {data,error}=await db.from('entra_proposals').select('id,project_id,applicant_id,recipient_id,message,audio_mime,audio_duration,status,created_at,projects(title)').or('applicant_id.eq.'+user.id+',recipient_id.eq.'+user.id).order('created_at',{ascending:false}).limit(100);
-  if(error)throw new Error('No se pudieron cargar las propuestas. Aplica 20261118_audio_proposals.sql.');
-  const rows=(data??[]) as unknown as Proposal[];
+  const columns='id,project_id,applicant_id,recipient_id,message,audio_mime,audio_duration,status,created_at,projects(title)';
+  const [received,sent]=await Promise.all([
+   db.from('entra_proposals').select(columns).eq('recipient_id',user.id).order('created_at',{ascending:false}).limit(100),
+   db.from('entra_proposals').select(columns).eq('applicant_id',user.id).order('created_at',{ascending:false}).limit(100),
+  ]);
+  if(received.error||sent.error)throw new Error('No se pudieron cargar las propuestas. Aplica 20261118_audio_proposals.sql.');
+  const rows=[...new Map([...(received.data??[]),...(sent.data??[])].map(row=>[row.id,row])).values()] as unknown as Proposal[];
   const ids=[...new Set(rows.flatMap(p=>[p.applicant_id,p.recipient_id]))];
   if(!ids.length)return rows;
   const names=await db.from('profiles').select('id,username,display_name').in('id',ids);

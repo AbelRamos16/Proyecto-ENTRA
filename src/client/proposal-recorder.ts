@@ -1,4 +1,8 @@
 {
+ function showProposalSuccess(onContinue:()=>void){
+  const overlay=document.createElement('section');overlay.className='proposal-success';overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-labelledby','proposal-success-title');overlay.innerHTML='<div class="proposal-success__card"><div class="proposal-success__signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><span class="proposal-success__check" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="m12 25 8 8 17-18"/></svg></span><p class="eyebrow">TU IDEA YA ESTÁ EN CAMINO</p><h2 id="proposal-success-title">¡Propuesta enviada!</h2><p>Tu aporte llegó al artista. Puedes seguir descubriendo nuevas ideas en el feed.</p><div class="proposal-success__progress" aria-hidden="true"><i></i></div><button class="button button--primary" type="button">Seguir explorando</button></div>';
+  document.body.append(overlay);const button=overlay.querySelector<HTMLButtonElement>('button')!;const close=()=>{window.clearTimeout(timeout);overlay.remove();onContinue();};button.addEventListener('click',close);const timeout=window.setTimeout(close,2800);button.focus();
+ }
  const dialog=document.querySelector<HTMLDialogElement>('[data-collaboration-dialog]');
  if(dialog){
   const reference=dialog.querySelector<HTMLAudioElement>('[data-proposal-reference]')!;
@@ -100,7 +104,7 @@
     const response=await fetch('/proposals/project/'+projectId,{method:'POST',body:form,headers:{Accept:'application/json'}});
     if(!response.headers.get('content-type')?.includes('application/json'))throw new Error('La sesión terminó. Recarga la página e inicia sesión.');
     const result=await response.json() as {error?:string;id?:number};if(!response.ok)throw new Error(result.error??'No se pudo enviar.');
-    status.textContent='Propuesta enviada. El artista ya puede escucharla en Propuestas.';discard();proposals.hidden=false;draft.value='';
+    discard();draft.value='';showProposalSuccess(()=>dialog!.close());
    }catch(error){status.textContent=error instanceof Error?error.message:'No se pudo enviar. Conserva tu toma y reintenta.';}
    finally{sending=false;controls();}
   });

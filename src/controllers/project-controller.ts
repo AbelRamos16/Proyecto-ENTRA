@@ -21,6 +21,7 @@ import {
 } from '../views/projects.ts';
 
 import { validateAudio } from '../models/audio.ts';
+import { publicationIssues } from '../models/publication.ts';
 
 const MAX_AUDIO_REQUEST_SIZE = 11 * 1024 * 1024;
 const MAX_FORM_SIZE = 16_384;
@@ -325,6 +326,11 @@ export async function projectController(
       input.instrumentId = selection.instrument.id;
       input.collaborationId = selection.collaboration.id;
 
+      const visibility = fields.get('visibility');
+      if (isCreate && visibility !== 'draft' && visibility !== 'published') {
+        throw new ValidationError('Elige si quieres guardar el proyecto como borrador o publicarlo en Descubrir.');
+      }
+
       const audioPath=fields.get('audioPath')?.trim()??'';
       input.audio=audioPath
         ?await model.validatedAudioUpload(audioPath,fields.get('audioName')??'',user)
@@ -359,6 +365,21 @@ export async function projectController(
         );
       }
 
+      const publishImmediately = isCreate && visibility === 'published';
+      if (publishImmediately) {
+        const issues = publicationIssues({
+          title: input.title,
+          genreId: input.genreId ?? null,
+          instrumentId: input.instrumentId ?? null,
+          collaborationId: input.collaborationId ?? null,
+          audioName: input.audio?.name ?? null,
+          audioDuration: input.audio?.duration ?? null,
+          hookStart: input.hookStart ?? null,
+          hookEnd: input.hookEnd ?? null,
+        });
+        if (issues.length) throw new ValidationError(issues.join(' '));
+      }
+
       if (project) {
         const updated = await model.update(
           project.id,
@@ -370,12 +391,12 @@ export async function projectController(
           return html(response, 'Proyecto no encontrado', 404);
         }
       } else {
-        await model.create(input, user);
+        await model.create(input, user, publishImmediately);
       }
 
       return redirect(
         response,
-        `${basePath}?result=${project ? 'updated' : 'created'}`,
+        `${basePath}?result=${project ? 'updated' : publishImmediately ? 'published' : 'created'}`,
       );
     } catch (error) {
       if (error instanceof ValidationError) {
