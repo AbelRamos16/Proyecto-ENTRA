@@ -51,19 +51,16 @@ export class ProposalModel{
   if(target.error||!target.data){if(path)await audioStorage.remove([path]);throw new ValidationError('El proyecto ya no está disponible.');}
   const {data,error}=await db.rpc('entra_submit_proposal',{p_actor:user.id,p_project:project,p_message:message,p_audio_path:path,p_mime:audio?.mime??null,p_duration:audio?.duration??null});
   if(error){if(path)await audioStorage.remove([path]);if(['23505','22023','42501','P0002'].includes(error.code))throw new ValidationError(error.code==='23505'?'Ya enviaste una propuesta a este proyecto.':error.message);throw new Error('No se pudo guardar la propuesta. Revisa la migración de Storage.');}
-  const mailEnabled=Boolean(
-   (process.env.GMAIL_USER?.trim()&&process.env.GMAIL_APP_PASSWORD?.trim())||
-   (process.env.RESEND_API_KEY?.trim()&&process.env.NOTIFICATION_FROM_EMAIL?.trim())
-  );
-  if(target.data.owner_id&&mailEnabled){
+  if(target.data.owner_id){
    try{
     const [recipient,artist]=await Promise.all([
      db.auth.admin.getUserById(target.data.owner_id),
      db.from('profiles').select('display_name,username').eq('id',user.id).maybeSingle()
     ]);
     const email=recipient.data.user?.email;
-    if(email)await proposalNotifier.send({to:email,title:target.data.title,from:artist.data?.display_name||artist.data?.username||user.username,message});
-   }catch(error){console.error('No se pudo enviar el aviso de correo de propuesta:',error instanceof Error?error.message:'Error');}
+    if(!email)throw new Error('La cuenta propietaria no tiene un correo registrado en Auth.');
+    await proposalNotifier.send({to:email,title:target.data.title,from:artist.data?.display_name||artist.data?.username||user.username,message});
+   }catch(error){console.error('[proposal-email] La propuesta quedó guardada, pero no se pudo enviar el aviso:',error instanceof Error?error.message:'Error desconocido');}
   }
   return data as number;
  }
