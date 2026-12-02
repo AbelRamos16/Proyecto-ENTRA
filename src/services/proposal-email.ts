@@ -8,7 +8,7 @@ const escape=(value:string)=>value.replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&
 export class ResendProposalNotifier implements ProposalNotifier{
  async send(input:ProposalEmail):Promise<void>{
   const apiKey=process.env.RESEND_API_KEY?.trim(),sender=process.env.NOTIFICATION_FROM_EMAIL?.trim();
-  if(!apiKey||!sender)return;
+  if(!apiKey||!sender)throw new Error('Configura RESEND_API_KEY y NOTIFICATION_FROM_EMAIL para activar avisos por correo.');
   const response=await fetch('https://api.resend.com/emails',{
    method:'POST',headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json'},
    body:JSON.stringify({from:sender,to:[input.to],subject:'Nueva propuesta para '+input.title,html:'<div style="font-family:Arial,sans-serif;line-height:1.6;color:#14121E"><h1>ENTRA · nueva propuesta</h1><p><strong>'+escape(input.from)+'</strong> te propuso colaborar en <strong>'+escape(input.title)+'</strong>.</p><blockquote>'+escape(input.message)+'</blockquote><p>Entra a tu cuenta para escuchar la muestra y responder.</p></div>'})
@@ -43,7 +43,7 @@ class EnvironmentProposalNotifier implements ProposalNotifier{
  async send(input:ProposalEmail):Promise<void>{
   const gmailUser=process.env.GMAIL_USER?.trim();
   const gmailPassword=process.env.GMAIL_APP_PASSWORD?.trim();
-  if(gmailUser||gmailPassword){await this.gmail.send(input);return;}
+  if(gmailUser&&gmailPassword){await this.gmail.send(input);return;}
   await this.resend.send(input);
  }
 }
