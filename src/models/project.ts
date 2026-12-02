@@ -380,12 +380,13 @@ export class ProjectModel {
   async create(
     project: ProjectInput,
     user: AuthUser,
+    publishImmediately = false,
   ): Promise<number> {
     const audio = project.audio;
 
     const row = {
       owner_id: user.id,
-      publication_status: 'draft',
+      publication_status: publishImmediately ? 'published' : 'draft',
       genre_id: project.genreId ?? null,
       instrument_id: project.instrumentId ?? null,
       collaboration_id: project.collaborationId ?? null,
