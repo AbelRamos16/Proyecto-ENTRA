@@ -3,6 +3,7 @@ import { supabaseAdmin } from '../config/supabase.ts';
 import type { AuthUser } from './user.ts';
 import type { ProjectAudio } from './audio.ts';
 import { requirePublishable } from './publication.ts';
+import {AudioStorage} from './audio-storage.ts';
 
 export const genres = [
   'Alternativo',
@@ -54,6 +55,7 @@ export type Project = Omit<ProjectInput, 'audio'> & {
   updatedAt: string;
   audioName: string | null;
   audioDuration: number | null;
+  audioPath?:string|null;
 };
 
 type ProjectRow = {
@@ -76,6 +78,7 @@ type ProjectRow = {
   status: string;
   updated_at: string;
   audio_bytes: string | Uint8Array | null;
+  audio_storage_path?:string|null;
   audio_name: string | null;
   audio_duration: number | null;
   hook_start: number | null;
@@ -238,13 +241,14 @@ function mapProject(row: ProjectRow): Project {
     updatedAt: row.updated_at,
     audioName: row.audio_name,
     audioDuration: row.audio_duration,
+    audioPath:row.audio_storage_path??null,
     hookStart: row.hook_start,
     hookEnd: row.hook_end,
   };
 }
 
-function isSuperadmin(user: AuthUser): boolean {
-  return user.role === 'superadmin';
+function canManageAllProjects(user: AuthUser): boolean {
+  return user.role === 'admin' || user.role === 'superadmin';
 }
 
 function encodeBytea(bytes: Uint8Array): string {
@@ -280,16 +284,20 @@ function decodeBytea(
 }
 
 export class ProjectModel {
-  // Consulta los proyectos del usuario o todos si es superadmin.
+  private audioStorage=new AudioStorage();
+  createAudioUploadTicket(user:AuthUser,fileName:string,mimeType:string){
+    return this.audioStorage.createUploadTicket(user.id,'projects',fileName,mimeType);
+  }
+  // Los administradores gestionan todos los proyectos; las cuentas normales solo los propios.
   async list(user: AuthUser, ownerId?: string): Promise<Project[]> {
     let query = supabaseAdmin
       .from('projects')
       .select(
-        'moderation_hidden, moderation_reason, publication_status, collaboration_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, hook_start, hook_end',
+        'moderation_hidden, moderation_reason, publication_status, collaboration_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, audio_storage_path, hook_start, hook_end',
       )
       .order('updated_at', { ascending: false });
 
-    if (!isSuperadmin(user)) {
+    if (!canManageAllProjects(user)) {
       query = query.eq('owner_id', user.id);
     } else if (ownerId) {
       query = query.eq('owner_id', ownerId);
@@ -314,11 +322,11 @@ export class ProjectModel {
     let query = supabaseAdmin
       .from('projects')
       .select(
-        'moderation_hidden, moderation_reason, publication_status, collaboration_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, hook_start, hook_end',
+        'moderation_hidden, moderation_reason, publication_status, collaboration_status, published_at, genre_id, instrument_id, collaboration_id, id, owner_id, title, genre, bpm, musical_key, need, description, status, updated_at, audio_name, audio_duration, audio_storage_path, hook_start, hook_end',
       )
       .eq('id', id);
 
-    if (!isSuperadmin(user)) {
+    if (!canManageAllProjects(user)) {
       query = query.eq('owner_id', user.id);
     }
 
@@ -340,10 +348,10 @@ export class ProjectModel {
 
     let query = supabaseAdmin
       .from('projects')
-      .select('audio_bytes')
+      .select('audio_bytes,audio_storage_path')
       .eq('id', id);
 
-    if (!isSuperadmin(user)) {
+    if (!canManageAllProjects(user)) {
       query = query.eq('owner_id', user.id);
     }
 
@@ -355,9 +363,17 @@ export class ProjectModel {
       return undefined;
     }
 
-    return decodeBytea(
-      data.audio_bytes as string | Uint8Array | null,
-    );
+    if(data.audio_storage_path)return this.audioStorage.download(data.audio_storage_path);
+    return decodeBytea(data.audio_bytes as string | Uint8Array | null);
+  }
+
+  async validatedAudioUpload(path:string,name:string,user:AuthUser):Promise<ProjectAudio>{
+    if(!path.startsWith('projects/'+user.id+'/')||path.length>300)throw new ValidationError('El audio no pertenece a tu cuenta.');
+    const bytes=await this.audioStorage.download(path);
+    const copy=new ArrayBuffer(bytes.byteLength);new Uint8Array(copy).set(bytes);
+    const file=new File([copy],name||'demo.mp3',{type:'audio/mpeg'});
+    try{return await (await import('./audio.ts')).validateAudio(file,path);}
+    catch(error){await this.audioStorage.remove([path]);throw error;}
   }
 
   // Crea un proyecto asignándolo al usuario autenticado.
@@ -383,7 +399,8 @@ export class ProjectModel {
       collaboration_status: project.collaborationStatus,
       hook_start: project.hookStart ?? null,
       hook_end: project.hookEnd ?? null,
-      audio_bytes: audio ? encodeBytea(audio.bytes) : null,
+      audio_bytes: null,
+      audio_storage_path:audio?.storagePath??null,
       audio_name: audio?.name ?? null,
       audio_duration: audio?.duration ?? null,
       updated_at: new Date().toISOString(),
@@ -395,10 +412,14 @@ export class ProjectModel {
       .select('id')
       .single();
 
-    throwIfError(error, 'No se pudo crear el proyecto');
+    if(error){
+      if(audio?.storagePath)await this.audioStorage.remove([audio.storagePath]);
+      throwIfError(error, 'No se pudo crear el proyecto');
+    }
 
     // Supabase puede devolver data como null; lo comprobamos explícitamente.
     if (!data) {
+      if(audio?.storagePath)await this.audioStorage.remove([audio.storagePath]);
       throw new Error(
         'Supabase no devolvió el ID del proyecto creado.',
       );
@@ -434,10 +455,15 @@ export class ProjectModel {
       updated_at: new Date().toISOString(),
     };
 
-    if (project.audio) {
-      changes.audio_bytes = encodeBytea(project.audio.bytes);
-      changes.audio_name = project.audio.name;
-      changes.audio_duration = project.audio.duration;
+    let previousAudioPath:string|null=null;
+    if(project.audio?.storagePath){
+      let previousQuery=supabaseAdmin.from('projects').select('audio_storage_path').eq('id',id);
+      if(!canManageAllProjects(user))previousQuery=previousQuery.eq('owner_id',user.id);
+      const previous=await previousQuery.maybeSingle();
+      throwIfError(previous.error,'No se pudo consultar el audio actual');
+      previousAudioPath=previous.data?.audio_storage_path??null;
+      changes.audio_bytes = null;
+      changes.audio_storage_path=project.audio!.storagePath;changes.audio_name=project.audio!.name;changes.audio_duration=project.audio!.duration;
     }
 
     let query = supabaseAdmin
@@ -445,7 +471,7 @@ export class ProjectModel {
       .update(changes)
       .eq('id', id);
 
-    if (!isSuperadmin(user)) {
+    if (!canManageAllProjects(user)) {
       query = query.eq('owner_id', user.id);
     }
 
@@ -453,7 +479,9 @@ export class ProjectModel {
 
     throwIfError(error, 'No se pudo actualizar el proyecto');
 
-    return (data?.length ?? 0) > 0;
+    const updated=(data?.length ?? 0)>0;
+    if(updated&&previousAudioPath&&previousAudioPath!==project.audio?.storagePath)await this.audioStorage.remove([previousAudioPath]);
+    return updated;
   }
 
   // Cambia la visibilidad sin transferir la autoría.
@@ -462,7 +490,7 @@ export class ProjectModel {
     if (!project) return false;
     if (published) requirePublishable(project);
     let query = supabaseAdmin.from('projects').update({ publication_status: published ? 'published' : 'draft', updated_at: new Date().toISOString() }).eq('id', id);
-    if (!isSuperadmin(user)) query = query.eq('owner_id', user.id);
+    if (!canManageAllProjects(user)) query = query.eq('owner_id', user.id);
     const { data, error } = await query.select('id');
     throwIfError(error, 'No se pudo cambiar la publicación');
     return (data?.length ?? 0) > 0;
@@ -482,14 +510,18 @@ export class ProjectModel {
       .delete()
       .eq('id', id);
 
-    if (!isSuperadmin(user)) {
+    if (!canManageAllProjects(user)) {
       query = query.eq('owner_id', user.id);
     }
 
+    const previous=await supabaseAdmin.from('projects').select('audio_storage_path').eq('id',id).maybeSingle();
+    throwIfError(previous.error,'No se pudo consultar el proyecto');
     const { data, error } = await query.select('id');
 
     throwIfError(error, 'No se pudo eliminar el proyecto');
 
-    return (data?.length ?? 0) > 0;
+    const deleted=(data?.length ?? 0)>0;
+    if(deleted&&previous.data?.audio_storage_path)await this.audioStorage.remove([previous.data.audio_storage_path]);
+    return deleted;
   }
 }

@@ -2,6 +2,11 @@ import {supabaseAdmin as db} from '../config/supabase.ts';
 import {parseBuffer} from 'music-metadata';
 import {ValidationError} from './project.ts';
 import type {AuthUser} from './user.ts';
+import {AudioStorage} from './audio-storage.ts';
+import {randomUUID} from 'node:crypto';
+import type {AudioUploadTicket} from './audio-storage.ts';
+import {proposalNotifier} from '../services/proposal-email.ts';
+const audioStorage=new AudioStorage();
 export async function validateProposalAudio(file:File){
  if(!file.size||file.size>10*1024*1024)throw new ValidationError('Adjunta un audio de hasta 10 MB y 60 segundos.');
  const bytes=new Uint8Array(await file.arrayBuffer());
@@ -13,13 +18,53 @@ export async function validateProposalAudio(file:File){
   return {bytes,duration,mime};
  }catch{throw new ValidationError('La propuesta debe ser un WAV o MP3 válido de 0,5 a 60 segundos.');}
 }
-export type Proposal={id:number;project_id:number;applicant_id:string;recipient_id:string;message:string;audio_mime:string|null;audio_duration:number|null;status:'pending'|'accepted'|'rejected'|'withdrawn';created_at:string;projects:{title:string}|null;artist_name?:string};
+export type Proposal={id:number;project_id:number;applicant_id:string;recipient_id:string;message:string;audio_mime:string|null;audio_duration:number|null;audio_storage_path?:string|null;status:'pending'|'accepted'|'rejected'|'withdrawn';created_at:string;projects:{title:string}|null;artist_name?:string};
 export class ProposalModel{
- async create(project:number,user:AuthUser,message:string,file?:File){
+ async studioProject(id:number,user:AuthUser){
+  const {data,error}=await db.from('projects').select('id,title,need,description,bpm,musical_key,audio_duration,hook_start,hook_end,owner_id,profiles!projects_owner_id_fkey(username,display_name)').eq('id',id).eq('publication_status','published').eq('moderation_hidden',false).maybeSingle();
+  if(error)throw new Error('No se pudo cargar el proyecto para el estudio.');
+  if(!data||data.owner_id===user.id)throw new ValidationError('Este proyecto no admite propuestas.');
+  const profile=Array.isArray(data.profiles)?data.profiles[0]:data.profiles;
+  return {...data,artist_name:profile?.display_name||profile?.username||'Artista'};
+ }
+ async createUploadTicket(project:number,user:AuthUser,fileName:string,mimeType:string):Promise<AudioUploadTicket>{
+  const target=await db.from('projects').select('id,owner_id').eq('id',project).eq('publication_status','published').eq('moderation_hidden',false).maybeSingle();
+  if(target.error)throw new Error('No se pudo revisar el proyecto.');
+  if(!target.data||target.data.owner_id===user.id)throw new ValidationError('Este proyecto no admite propuestas.');
+  return audioStorage.createUploadTicket(user.id,'proposals',fileName,mimeType);
+ }
+ async create(project:number,user:AuthUser,message:string,file?:File,audioPath?:string,audioName='propuesta.wav'){
   message=message.trim();if(message.length<5||message.length>1000)throw new ValidationError('Describe tu aporte en entre 5 y 1000 caracteres.');
-  const audio=file?await validateProposalAudio(file):null;
-  const {data,error}=await db.rpc('entra_submit_proposal',{p_actor:user.id,p_project:project,p_message:message,p_audio:audio?'\\x'+Buffer.from(audio.bytes).toString('hex'):null,p_mime:audio?.mime??null,p_duration:audio?.duration??null});
-  if(error){if(['23505','22023','42501','P0002'].includes(error.code))throw new ValidationError(error.code==='23505'?'Ya enviaste una propuesta a este proyecto.':error.message);throw new Error('No se pudo guardar la propuesta. Revisa la migración de propuestas.');}
+  let path=audioPath||null,audio:{bytes:Uint8Array;duration:number;mime:string}|null=null;
+  if(file){
+   audio=await validateProposalAudio(file);
+   path='proposals/'+user.id+'/'+randomUUID()+(audio.mime==='audio/wav'?'.wav':'.mp3');
+   await audioStorage.upload(path,audio.bytes,audio.mime);
+  }else if(path){
+   if(!path.startsWith('proposals/'+user.id+'/'))throw new ValidationError('La muestra no pertenece a tu cuenta.');
+   const bytes=await audioStorage.download(path);
+   const mime=audioName.toLowerCase().endsWith('.wav')?'audio/wav':'audio/mpeg';
+   const copy=new ArrayBuffer(bytes.byteLength);new Uint8Array(copy).set(bytes);
+   audio=await validateProposalAudio(new File([copy],audioName,{type:mime}));
+  }
+  const target=await db.from('projects').select('owner_id,title').eq('id',project).maybeSingle();
+  if(target.error||!target.data){if(path)await audioStorage.remove([path]);throw new ValidationError('El proyecto ya no está disponible.');}
+  const {data,error}=await db.rpc('entra_submit_proposal',{p_actor:user.id,p_project:project,p_message:message,p_audio_path:path,p_mime:audio?.mime??null,p_duration:audio?.duration??null});
+  if(error){if(path)await audioStorage.remove([path]);if(['23505','22023','42501','P0002'].includes(error.code))throw new ValidationError(error.code==='23505'?'Ya enviaste una propuesta a este proyecto.':error.message);throw new Error('No se pudo guardar la propuesta. Revisa la migración de Storage.');}
+  const mailEnabled=Boolean(
+   (process.env.GMAIL_USER?.trim()&&process.env.GMAIL_APP_PASSWORD?.trim())||
+   (process.env.RESEND_API_KEY?.trim()&&process.env.NOTIFICATION_FROM_EMAIL?.trim())
+  );
+  if(target.data.owner_id&&mailEnabled){
+   try{
+    const [recipient,artist]=await Promise.all([
+     db.auth.admin.getUserById(target.data.owner_id),
+     db.from('profiles').select('display_name,username').eq('id',user.id).maybeSingle()
+    ]);
+    const email=recipient.data.user?.email;
+    if(email)await proposalNotifier.send({to:email,title:target.data.title,from:artist.data?.display_name||artist.data?.username||user.username,message});
+   }catch(error){console.error('No se pudo enviar el aviso de correo de propuesta:',error instanceof Error?error.message:'Error');}
+  }
   return data as number;
  }
  async list(user:AuthUser){
@@ -33,8 +78,10 @@ export class ProposalModel{
   return rows.map(p=>({...p,artist_name:names.data.find(n=>n.id===(p.recipient_id===user.id?p.applicant_id:p.recipient_id))?.display_name||names.data.find(n=>n.id===(p.recipient_id===user.id?p.applicant_id:p.recipient_id))?.username||'Artista'}));
  }
  async audio(id:number,user:AuthUser){
-  const {data,error}=await db.from('entra_proposals').select('audio_bytes,audio_mime').eq('id',id).or('applicant_id.eq.'+user.id+',recipient_id.eq.'+user.id).maybeSingle();
-  if(error)throw new Error('No se pudo leer la propuesta.');if(!data?.audio_bytes)return;
+  const {data,error}=await db.from('entra_proposals').select('audio_bytes,audio_storage_path,audio_mime').eq('id',id).or('applicant_id.eq.'+user.id+',recipient_id.eq.'+user.id).maybeSingle();
+  if(error)throw new Error('No se pudo leer la propuesta.');if(!data)return;
+  if(data.audio_storage_path)return {bytes:await audioStorage.download(data.audio_storage_path),mime:data.audio_mime as string};
+  if(!data.audio_bytes)return;
   if(typeof data.audio_bytes!=='string'||!/^\\x(?:[0-9a-f]{2})+$/i.test(data.audio_bytes))throw new Error('Audio inválido.');
   return {bytes:new Uint8Array(Buffer.from(data.audio_bytes.slice(2),'hex')),mime:data.audio_mime as string};
  }

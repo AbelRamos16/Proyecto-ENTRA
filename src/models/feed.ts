@@ -1,11 +1,16 @@
 import { supabaseAdmin } from '../config/supabase.ts';
 import { ValidationError } from './project.ts';
+import {AudioStorage} from './audio-storage.ts';
+import { getFeaturedJamendoInstrumentals, type JamendoInstrumental } from '../services/jamendo.ts';
+const audioStorage=new AudioStorage();
 export const FEED_PAGE_SIZE = 8;
 export type FeedItem = {
   id: number; title: string; genre: string; bpm: number; musical_key: string; need: string;
   owner_id: string; username: string; artist_name: string; hook_start: number; hook_end: number; published_at: string;
+  demoInstrumental?:JamendoInstrumental;
 };
 export type FeedPage = { items: FeedItem[]; nextCursor: string | null };
+export type FeedAudioDelivery={signedUrl:string}|{bytes:Uint8Array};
 type Cursor = { time: string; id: number };
 export function parseFeedCursor(value: string | null): Cursor | null {
   if (!value) return null;
@@ -33,6 +38,16 @@ export class FeedModel {
     if (error) throw new Error('No se pudo cargar el feed. Ejecuta 20261117_feed_publication.sql. '+error.message);
     const rows = (data ?? []) as FeedItem[];
     const items = rows.slice(0, FEED_PAGE_SIZE);
+    const demos=items.filter(item=>/^entra\.demo\.\d+@example\.com$/i.test(item.username));
+    if(demos.length)try{
+      const tracks=await getFeaturedJamendoInstrumentals();
+      if(tracks.length)for(const item of demos){
+        const track=tracks[Math.abs(item.id)%tracks.length];item.demoInstrumental=track;
+        const hookLength=Math.min(12,Math.max(1,track.duration));
+        item.hook_start=Math.min(Number(item.hook_start)||0,Math.max(0,track.duration-hookLength));
+        item.hook_end=Math.min(track.duration,item.hook_start+hookLength);
+      }
+    }catch{ /* Jamendo no debe impedir que el feed cargue. */ }
     const last = items.at(-1);
     const nextCursor = rows.length > FEED_PAGE_SIZE && last ? Buffer.from(JSON.stringify({time:last.published_at,id:last.id})).toString('base64url') : null;
     return {items, nextCursor};
@@ -40,12 +55,26 @@ export class FeedModel {
   async audio(id: number): Promise<Uint8Array | undefined> {
     if (!Number.isSafeInteger(id) || id <= 0) return undefined;
     // Esta consulta nunca amplía los permisos del CRUD privado.
-    const { data, error } = await supabaseAdmin.from('projects').select('audio_bytes').eq('id',id).eq('publication_status','published').eq('moderation_hidden',false).maybeSingle();
+    const { data, error } = await supabaseAdmin.from('projects').select('audio_bytes,audio_storage_path').eq('id',id).eq('publication_status','published').eq('moderation_hidden',false).maybeSingle();
     if (error) throw new Error('No se pudo consultar el audio publicado: '+error.message);
-    if (!data?.audio_bytes) return undefined;
+    if (!data) return undefined;
+    if(data.audio_storage_path)return audioStorage.download(data.audio_storage_path);
+    if(!data.audio_bytes)return undefined;
     const value = data.audio_bytes;
     if (value instanceof Uint8Array) return value;
     if (typeof value !== 'string' || !/^\\x(?:[0-9a-f]{2})+$/i.test(value)) throw new Error('Audio publicado inválido.');
     return new Uint8Array(Buffer.from(value.slice(2),'hex'));
+  }
+  async audioDelivery(id:number):Promise<FeedAudioDelivery|undefined>{
+    if(!Number.isSafeInteger(id)||id<=0)return undefined;
+    const {data,error}=await supabaseAdmin.from('projects').select('audio_bytes,audio_storage_path').eq('id',id).eq('publication_status','published').eq('moderation_hidden',false).maybeSingle();
+    if(error)throw new Error('No se pudo consultar el audio publicado: '+error.message);
+    if(!data)return undefined;
+    if(data.audio_storage_path)return {signedUrl:await audioStorage.createPlaybackUrl(data.audio_storage_path,3600)};
+    if(!data.audio_bytes)return undefined;
+    const value=data.audio_bytes;
+    if(value instanceof Uint8Array)return {bytes:value};
+    if(typeof value!=='string'||!/^\\x(?:[0-9a-f]{2})+$/i.test(value))throw new Error('Audio publicado inválido.');
+    return {bytes:new Uint8Array(Buffer.from(value.slice(2),'hex'))};
   }
 }

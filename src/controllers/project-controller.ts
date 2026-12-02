@@ -152,6 +152,21 @@ export async function projectController(
   const path = url.pathname;
   const method = request.method;
 
+  if(method==='POST'&&path==='/audio-upload-ticket'){
+    const fields=await readForm(request);
+    if(fields.get('csrf')!==token){response.writeHead(403,{'Content-Type':'application/json; charset=utf-8'});response.end(JSON.stringify({error:'La sesión cambió. Recarga la página.'}));return;}
+    try{
+      const ticket=await model.createAudioUploadTicket(user,fields.get('fileName')??'',fields.get('mimeType')??'');
+      response.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+      response.end(JSON.stringify(ticket));
+    }catch(error){
+      if(!(error instanceof ValidationError))throw error;
+      response.writeHead(422,{'Content-Type':'application/json; charset=utf-8'});
+      response.end(JSON.stringify({error:error.message}));
+    }
+    return;
+  }
+
   // Redirige la página principal.
   if (method === 'GET' && path === '/') {
     return redirect(response, '/feed');
@@ -178,7 +193,7 @@ export async function projectController(
 
   // Muestra el formulario de creación.
   if (method === 'GET' && path === '/projects/new') {
-    return html(response, formView(token, undefined, '', undefined, await catalogs.list(), basePath, user.role));
+    return html(response, formView(token, undefined, '', undefined, await catalogs.list(), basePath, user.role, user.id));
   }
 
   // Ruta de reproducción del audio de un proyecto.
@@ -245,7 +260,7 @@ export async function projectController(
     }
 
     if (match[2] === 'edit') {
-      return html(response, formView(token, project, '', undefined, await catalogs.list(), basePath, user.role));
+      return html(response, formView(token, project, '', undefined, await catalogs.list(), basePath, user.role, user.id));
     }
 
     return html(response, detailView(project, token, basePath, user.role));
@@ -310,12 +325,12 @@ export async function projectController(
       input.instrumentId = selection.instrument.id;
       input.collaborationId = selection.collaboration.id;
 
-      input.audio = parsed.file
-        ? await validateAudio(parsed.file)
-        : undefined;
+      const audioPath=fields.get('audioPath')?.trim()??'';
+      input.audio=audioPath
+        ?await model.validatedAudioUpload(audioPath,fields.get('audioName')??'',user)
+        :parsed.file?await validateAudio(parsed.file):undefined;
 
-      const duration =
-        input.audio?.duration ?? project?.audioDuration;
+      const duration = input.audio?.duration ?? project?.audioDuration;
 
       const start = fields.get('hookStart')?.trim() ?? '';
       const end = fields.get('hookEnd')?.trim() ?? '';
@@ -367,7 +382,7 @@ export async function projectController(
         if (project && (match?.[2] === 'publish' || match?.[2] === 'unpublish')) return html(response, publicationView(project, token, basePath, user.role, error.message), 422);
         return html(
           response,
-          formView(token, project, error.message, fields, await catalogs.list(), basePath, user.role),
+          formView(token, project, error.message, fields, await catalogs.list(), basePath, user.role, user.id),
           422,
         );
       }

@@ -25,4 +25,5 @@ export const env = {
 
   // Se utilizará para autenticar usuarios normales.
   supabaseAnonKey: requiredEnv('SUPABASE_ANON_KEY'),
+  jamendoClientId: process.env.JAMENDO_CLIENT_ID?.trim() ?? '',
 };

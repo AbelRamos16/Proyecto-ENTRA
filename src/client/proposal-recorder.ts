@@ -2,6 +2,8 @@
  const dialog=document.querySelector<HTMLDialogElement>('[data-collaboration-dialog]');
  if(dialog){
   const reference=dialog.querySelector<HTMLAudioElement>('[data-proposal-reference]')!;
+  const referenceModes=Array.from(dialog.querySelectorAll<HTMLButtonElement>('[data-reference-mode]'));
+  const referenceHint=dialog.querySelector<HTMLElement>('[data-reference-hint]')!;
   const preview=dialog.querySelector<HTMLAudioElement>('[data-proposal-preview]')!;
   const record=dialog.querySelector<HTMLButtonElement>('[data-record-start]')!;
   const stop=dialog.querySelector<HTMLButtonElement>('[data-record-stop]')!;
@@ -13,8 +15,18 @@
   const timer=dialog.querySelector<HTMLOutputElement>('[data-record-time]')!;
   const close=dialog.querySelector<HTMLButtonElement>('.collaboration-dialog__close')!;
   const proposals=dialog.querySelector<HTMLAnchorElement>('[data-proposals-link]')!;
+  const studioLink=dialog.querySelector<HTMLAnchorElement>('[data-studio-link]')!;
+  const modeOptions=Array.from(dialog.querySelectorAll<HTMLButtonElement>('[data-mode-option]'));
+  const modePanels=Array.from(dialog.querySelectorAll<HTMLElement>('[data-mode-panel]'));
+  const setMode=(mode:string)=>{
+   for(const option of modeOptions)option.setAttribute('aria-pressed',String(option.dataset.modeOption===mode));
+   for(const panel of modePanels)panel.hidden=panel.dataset.modePanel!==mode;
+  };
+  for(const option of modeOptions)option.addEventListener('click',()=>setMode(option.dataset.modeOption??''));
   let recorder:MediaRecorder|null=null,stream:MediaStream|null=null,recorded:File|null=null;
-  let objectUrl='',projectId='',hookStart=0,hookEnd=0,interval=0,started=0,version=0,busy=false,sending=false,requesting=false;
+  let objectUrl='',projectId='',hookStart=0,hookEnd=0,referenceMode:'full'|'hook'='full',interval=0,started=0,version=0,busy=false,sending=false,requesting=false;
+  function setReferenceMode(mode:'full'|'hook',resume=false){referenceMode=mode;for(const option of referenceModes)option.setAttribute('aria-pressed',String(option.dataset.referenceMode===mode));referenceHint.textContent=mode==='full'?'Explora y busca libremente cualquier parte de la base.':'Escucha el fragmento que el artista marcó; se repetirá en bucle.';if(reference.readyState>=1)reference.currentTime=mode==='hook'?hookStart:0;if(resume)void reference.play();}
+  for(const option of referenceModes)option.addEventListener('click',()=>setReferenceMode(option.dataset.referenceMode==='hook'?'hook':'full',!reference.paused));
   function controls(){record.disabled=busy||sending||requesting||recorder?.state==='recording';stop.disabled=recorder?.state!=='recording';fileInput.disabled=busy||sending||requesting||recorder?.state==='recording';send.disabled=draft.value.trim().length<5||busy||sending||recorder?.state==='recording';clear.hidden=!recorded;clear.disabled=busy||sending;close.disabled=sending;draft.disabled=sending;}
   function release(){window.clearInterval(interval);stream?.getTracks().forEach(track=>track.stop());stream=null;}
   function discard(){recorded=null;preview.pause();preview.removeAttribute('src');preview.hidden=true;if(objectUrl)URL.revokeObjectURL(objectUrl);objectUrl='';fileInput.value='';controls();}
@@ -39,15 +51,15 @@
   document.addEventListener('click',event=>{
    const button=(event.target as Element).closest<HTMLButtonElement>('[data-collaborate]');if(!button||button.disabled)return;
    const card=button.closest<HTMLElement>('[data-feed-card]')!;
-   cleanup();busy=false;sending=false;requesting=false;projectId=card.dataset.projectId!;hookStart=Number(card.dataset.start);hookEnd=Number(card.dataset.end);
+   cleanup();busy=false;sending=false;requesting=false;projectId=card.dataset.projectId!;hookStart=Number(card.dataset.start);hookEnd=Number(card.dataset.end);setReferenceMode('full');studioLink.href='/proposals/project/'+projectId+'/studio';
    document.dispatchEvent(new Event('proposal-open'));
    const title=card.querySelector('.feed-card__title')!.textContent!,artist=card.querySelector('[data-artist-name]')!.childNodes[0].textContent!;
-   dialog!.querySelector('[data-collaboration-summary]')!.textContent=title+' · '+artist;
+   dialog!.querySelector('[data-collaboration-summary]')!.textContent=title+' · '+artist;setMode('');
    reference.src='/feed/'+projectId+'/audio';timer.value='0:00 / 1:00';draft.value='';status.textContent='';proposals.hidden=true;controls();dialog!.showModal();
   });
-  reference.addEventListener('loadedmetadata',()=>{reference.currentTime=hookStart;});
-  reference.addEventListener('timeupdate',()=>{if(reference.currentTime>=hookEnd)reference.currentTime=hookStart;});
-  reference.addEventListener('play',()=>{if(reference.currentTime<hookStart||reference.currentTime>=hookEnd)reference.currentTime=hookStart;});
+  reference.addEventListener('loadedmetadata',()=>{reference.currentTime=referenceMode==='hook'?hookStart:0;});
+  reference.addEventListener('timeupdate',()=>{if(referenceMode==='hook'&&reference.currentTime>=hookEnd)reference.currentTime=hookStart;});
+  reference.addEventListener('play',()=>{if(referenceMode==='hook'&&(reference.currentTime<hookStart||reference.currentTime>=hookEnd))reference.currentTime=hookStart;});
   record.addEventListener('click',async()=>{
    if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){status.textContent='Tu navegador no permite grabar aquí. Abre ENTRA en HTTPS o adjunta una toma.';return;}
    const job=++version;requesting=true;controls();status.textContent='Permite el acceso al micrófono para grabar.';
@@ -73,8 +85,18 @@
    if(sending)return;
    if(draft.value.trim().length<5){status.textContent='Describe tu aporte en al menos 5 caracteres.';draft.focus();return;}
    sending=true;preview.pause();reference.pause();status.textContent='Enviando tu propuesta…';controls();
-   const form=new FormData();form.set('csrf',document.querySelector<HTMLInputElement>('input[name="csrf"]')!.value);form.set('message',draft.value.trim());if(recorded)form.set('audio',recorded);
+   const csrf=document.querySelector<HTMLInputElement>('input[name="csrf"]')!.value;
    try{
+    let audioPath='';
+    if(recorded){
+     const ticketResponse=await fetch('/proposals/project/'+projectId+'/upload-ticket',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},body:new URLSearchParams({csrf,fileName:recorded.name,mimeType:recorded.type||'audio/wav'})});
+     const ticket=await ticketResponse.json() as {error?:string;signedUrl?:string;path?:string;publicKey?:string};
+     if(!ticketResponse.ok||!ticket.signedUrl||!ticket.path||!ticket.publicKey)throw new Error(ticket.error||'No se pudo preparar la subida de audio.');
+     const uploaded=await fetch(ticket.signedUrl,{method:'PUT',headers:{apikey:ticket.publicKey,'x-upsert':'false','cache-control':'3600','content-type':recorded.type||'audio/wav'},body:recorded});
+     if(!uploaded.ok)throw new Error('Supabase Storage rechazó el audio. Revisa la migración de Storage.');
+     audioPath=ticket.path;
+    }
+    const form=new FormData();form.set('csrf',csrf);form.set('message',draft.value.trim());if(audioPath){form.set('audioPath',audioPath);form.set('audioName',recorded?.name||'propuesta.wav');}
     const response=await fetch('/proposals/project/'+projectId,{method:'POST',body:form,headers:{Accept:'application/json'}});
     if(!response.headers.get('content-type')?.includes('application/json'))throw new Error('La sesión terminó. Recarga la página e inicia sesión.');
     const result=await response.json() as {error?:string;id?:number};if(!response.ok)throw new Error(result.error??'No se pudo enviar.');
