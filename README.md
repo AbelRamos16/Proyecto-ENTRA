@@ -8,7 +8,7 @@ ENTRA conecta músicos mediante demos y hooks. Cada artista prepara un proyecto 
 - **Búsqueda:** título o artista, género, instrumento necesario, BPM y estado del proyecto. Los filtros se conservan al cargar páginas adicionales.
 - **Proyectos:** CRUD, borradores privados, publicación y retirada; validaciones de audio, duración, hook y referencias a catálogos en servidor.
 - **Propuestas:** mensaje con muestra musical opcional. Se puede grabar con micrófono, adjuntar un archivo, revisar la toma y enviarla. El destinatario acepta o rechaza.
-- **Perfil:** biografía, nombre artístico, instrumentos, géneros, demos y publicaciones. Cada artista edita únicamente su perfil. Directorio de artistas y enlaces desde el feed.
+- **Perfil:** biografía, nombre artístico, instrumentos, géneros, foto opcional, banner, proyectos y resultados de colaboraciones compartidos. Cada artista edita únicamente su perfil; en su página ve borradores, publicaciones y estados actuales.
 - **Biblioteca:** accesos separados a Mis proyectos, Guardados y Colaboraciones. Una propuesta aceptada crea como máximo una colaboración. Sus participantes pueden completarla o cancelarla.
 - **Notificaciones:** solicitudes, decisiones, cambios de colaboración y moderación; contador de no leídas, lectura individual o conjunta. Son avisos dentro de ENTRA.
 - **Administración:** catálogos, artistas, proyectos y reportes. Ocultar/restaurar publicaciones con motivo, sin borrar sus datos; la visibilidad se respeta en feed, perfiles, audio público y nuevas propuestas.
@@ -57,13 +57,15 @@ Aplicar en SQL Editor, por orden:
 3. `20261117_feed_publication.sql`
 4. `20261118_audio_proposals.sql`
 5. `20261118_artist_community.sql`
+6. `20261201_collaboration_features.sql`
+7. `20261202_artist_profile_media.sql`
 
 La migración histórica `20261028_admin_assignments.sql` conserva soporte de reasignaciones antiguas; la administración actual edita contenido sin transferirlo automáticamente.
 
 ## Datos y permisos
 
 - `auth.users`: cuentas administradas por Supabase Auth.
-- `profiles`: identidad pública, rol, biografía y preferencias musicales.
+- `profiles`: identidad pública, rol, biografía, preferencias musicales y rutas de foto/banner opcionales. Las imágenes públicas se guardan en `entra-artist-media`; solo el servidor autenticado puede subirlas o quitarlas.
 - `app_sessions`: sesión de aplicación, hash del identificador, CSRF y caducidad.
 - `projects`: ficha, catálogos, MP3, hook, publicación y moderación.
 - `entra_catalog_items`: géneros, instrumentos y colaboraciones; `parent_id` vincula colaboración e instrumento.

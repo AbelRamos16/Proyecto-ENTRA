@@ -3,7 +3,7 @@ import {layout,escapeHtml as e} from './layout.ts';
 import {adminLayout} from './admin-shell.ts';
 import {artistPortrait} from './artist-art.ts';
 import type {FeedItem} from '../models/feed.ts';
-import type {PublicProfile,Collaboration,Notification,Report,CollaborationMessage} from '../models/community.ts';
+import type {PublicProfile,ProfileProject,Collaboration,Notification,Report,CollaborationMessage} from '../models/community.ts';
 import type {CatalogItem} from '../models/catalog.ts';
 import type {AuthUser} from '../models/user.ts';
 
@@ -35,11 +35,12 @@ export function publicationTiles(items:FeedItem[],token:string,remove=false){
 
 export function profileView(
  profile:PublicProfile,
- projects:FeedItem[],
+ projects:ProfileProject[],
  items:CatalogItem[],
  token:string,
  user:AuthUser,
- collaborations:Collaboration[]=[]
+ collaborations:Collaboration[]=[],
+ media:{avatar:string|null;banner:string|null}={avatar:null,banner:null}
 ){
  const own=profile.id===user.id;
 
@@ -58,10 +59,6 @@ export function profileView(
    Boolean(c.result_note?.trim())
   )
   .map(c=>{
-   const otherArtist=c.artist_id===profile.id
-    ?c.collaborator_id
-    :c.artist_id;
-
    return '<article class="community-panel">'+
     '<span class="badge">Colaboración completada</span>'+
     '<h3>'+e(c.projects?.title??'Proyecto colaborativo')+'</h3>'+
@@ -82,9 +79,25 @@ export function profileView(
    (sharedResults||'<p class="empty">Este artista todavía no tiene resultados de colaboraciones compartidos.</p>')+
   '</div>';
 
+ const publicationLabel=(status:string)=>status==='draft'?'Borrador':'Publicado';
+ const searchLabels:Record<string,string>={searching:'En búsqueda',open:'Encontrado · abierto a más propuestas',closed:'Encontrado'};
+ const progressLabels:Record<string,string>={draft:'Borrador','Buscando colaboración':'En búsqueda','En producción':'En producción',Finalizado:'Finalizado'};
+ const projectCards=projects.map(p=>
+  '<article class="community-panel profile-project">'+
+   '<div class="profile-project__meta"><span class="badge">'+publicationLabel(p.publication_status)+'</span><span class="badge">'+e(searchLabels[p.collaboration_status]??'En búsqueda')+'</span><span class="badge">'+e(progressLabels[p.status]??p.status)+'</span></div>'+
+   '<p class="eyebrow">'+e(p.genre)+' · '+p.bpm+' BPM · '+e(p.musical_key)+'</p>'+
+   '<h3>'+(p.publication_status==='published'?'<a href="/discover/'+p.id+'">'+e(p.title)+'</a>':e(p.title))+'</h3>'+
+   '<p class="profile-project__need"><strong>Busca:</strong> '+e(p.need)+'</p>'+
+   (p.description?'<p class="muted">'+e(p.description)+'</p>':'')+
+   (p.publication_status==='published'&&p.hook_start!==null&&p.hook_end!==null?'<audio controls preload="none" src="/feed/'+p.id+'/audio" data-preview-hook data-start="'+p.hook_start+'" data-end="'+p.hook_end+'" aria-label="Hook de '+e(p.title)+'"></audio>':'')+
+   (own?'<a class="button" href="/projects/'+p.id+'/edit">Editar proyecto y estado ↗</a>':'')+
+  '</article>'
+ ).join('');
+
  return layout(
   '<section class="artist-hero">'+
-   portrait(profile.username,'artist-hero__photo')+
+   (media.banner?'<img class="artist-hero__banner" src="'+e(media.banner)+'" alt="" aria-hidden="true">':'')+
+   (media.avatar?'<img class="artist-hero__photo artist-hero__photo--uploaded" src="'+e(media.avatar)+'" alt="Foto de '+e(profile.display_name||profile.username)+'">':portrait(profile.username,'artist-hero__photo'))+
    '<div>'+
     '<p class="eyebrow">EL SONIDO DETRÁS DEL NOMBRE</p>'+
     '<h1>'+e(profile.display_name||profile.username)+'</h1>'+
@@ -111,9 +124,9 @@ export function profileView(
 
   '<section class="section-heading">'+
    '<div><p class="eyebrow">SUENA A '+e(profile.display_name||profile.username)+'</p><h2>Demos y publicaciones</h2></div>'+
-   '<span>'+projects.length+' publicadas</span>'+
+   '<span>'+projects.filter(p=>p.publication_status==='published').length+' publicadas'+(own?' · '+projects.filter(p=>p.publication_status==='draft').length+' borradores':'')+'</span>'+
   '</section>'+
-  '<div class="music-grid">'+publicationTiles(projects,token)+'</div>'+
+  '<div class="profile-projects">'+(projectCards||'<div class="empty"><h3>Aquí empieza tu siguiente idea.</h3><p>Todavía no hay publicaciones en esta sección.</p></div>')+'</div>'+
 
   sharedSection+
 
@@ -124,7 +137,7 @@ export function profileView(
  );
 }
 
-export function profileForm(profile:PublicProfile,items:CatalogItem[],token:string,user:AuthUser,error='',fields?:URLSearchParams){
+export function profileForm(profile:PublicProfile,items:CatalogItem[],token:string,user:AuthUser,error='',fields?:URLSearchParams,media:{avatar:string|null;banner:string|null}={avatar:null,banner:null}){
  const checkboxes=(kind:string,key:string,selected:number[])=>
   items.filter(c=>c.kind===kind&&c.active).map(c=>
    '<label class="preference-choice"><input type="checkbox" name="'+key+'" value="'+c.id+'" '+((fields?fields.getAll(key).includes(String(c.id)):selected.includes(c.id))?'checked':'')+'><span>'+e(c.name)+'</span></label>'
@@ -134,8 +147,14 @@ export function profileForm(profile:PublicProfile,items:CatalogItem[],token:stri
   '<a class="back" href="/profile">← Mi perfil</a>'+
   '<section class="heading"><div><p class="eyebrow">TU IDENTIDAD MUSICAL</p><h1>Edita tu perfil</h1><p class="muted">Tu usuario, credenciales y permisos no se cambian desde aquí.</p></div></section>'+
   (error?'<p class="notice notice--error" role="alert">'+e(error)+'</p>':'')+
-  '<form class="profile-editor" method="post" action="/profile/edit">'+
+  '<form class="profile-editor" method="post" enctype="multipart/form-data" action="/profile/edit">'+
    hiddenToken(token)+
+   '<section class="profile-media-editor"><h2>Imagen del perfil</h2><div class="profile-media-editor__grid">'+
+    '<label class="field">Foto de perfil<input type="file" name="avatar" accept="image/png,image/jpeg,image/webp"><span class="muted">PNG, JPG o WebP · máximo 5 MB</span></label>'+
+    (media.avatar?'<img class="profile-media-editor__avatar" src="'+e(media.avatar)+'" alt="Foto actual">'+ '<label class="preference-choice"><input type="checkbox" name="removeAvatar" value="true" '+(fields?.get('removeAvatar')==='true'?'checked':'')+'>Quitar foto actual</label>':'')+
+    '<label class="field">Banner <span class="muted">(opcional)</span><input type="file" name="banner" accept="image/png,image/jpeg,image/webp"><span class="muted">PNG, JPG o WebP · máximo 5 MB</span></label>'+
+    (media.banner?'<img class="profile-media-editor__banner" src="'+e(media.banner)+'" alt="Banner actual">'+ '<label class="preference-choice"><input type="checkbox" name="removeBanner" value="true" '+(fields?.get('removeBanner')==='true'?'checked':'')+'>Quitar banner actual</label>':'')+
+   '</div></section>'+
    '<label class="field">Nombre artístico<input name="displayName" required minlength="2" maxlength="60" value="'+e(fields?.get('displayName')??profile.display_name??profile.username)+'"></label>'+
    '<label class="field">Biografía<textarea name="bio" rows="5" maxlength="500">'+e(fields?.get('bio')??profile.bio??'')+'</textarea></label>'+
    '<fieldset><legend>Mis instrumentos</legend><p class="muted">Selecciona hasta 12.</p><div class="preference-grid">'+checkboxes('instrument','instruments',profile.instrument_ids??[])+'</div></fieldset>'+

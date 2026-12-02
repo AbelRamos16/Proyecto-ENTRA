@@ -13,6 +13,16 @@ export type PublicProfile={
  bio:string|null;
  instrument_ids:number[];
  genre_ids:number[];
+ avatar_path?:string|null;
+ banner_path?:string|null;
+};
+
+export type ProfileProject={
+ id:number; title:string; genre:string; bpm:number; musical_key:string;
+ need:string; description:string; status:string; publication_status:'draft'|'published';
+ collaboration_status:'searching'|'open'|'closed'; owner_id:string; username:string;
+ artist_name:string; hook_start:number|null; hook_end:number|null; published_at:string|null;
+ moderation_hidden:boolean;
 };
 
 export type Collaboration={
@@ -94,7 +104,7 @@ export class CommunityModel{
  async artists(){
   const {data,error}=await db
    .from('profiles')
-   .select('id,username,display_name,bio,instrument_ids,genre_ids')
+   .select('id,username,display_name,bio,instrument_ids,genre_ids,avatar_path,banner_path')
    .order('username')
    .limit(100);
 
@@ -107,7 +117,7 @@ export class CommunityModel{
 
   const {data,error}=await db
    .from('profiles')
-   .select('id,username,display_name,bio,instrument_ids,genre_ids')
+   .select('id,username,display_name,bio,instrument_ids,genre_ids,avatar_path,banner_path')
    .eq('username',username)
    .maybeSingle();
 
@@ -127,6 +137,66 @@ export class CommunityModel{
   }
 
   check(error);
+ }
+
+ async profileProjects(ownerId:string,includeDrafts=false):Promise<ProfileProject[]>{
+  let query=db.from('projects')
+   .select('id,title,genre,bpm,musical_key,need,description,status,publication_status,collaboration_status,owner_id,hook_start,hook_end,published_at,moderation_hidden,profiles!projects_owner_id_fkey(username,display_name)')
+   .eq('owner_id',ownerId)
+   .eq('moderation_hidden',false)
+   .order('updated_at',{ascending:false})
+   .limit(100);
+  if(!includeDrafts)query=query.eq('publication_status','published');
+  const {data,error}=await query;
+  check(error);
+  return (data??[]).map((p:any)=>{
+   const u=Array.isArray(p.profiles)?p.profiles[0]:p.profiles;
+   return {...p,username:u?.username??'artista',artist_name:u?.display_name||u?.username||'Artista'} as ProfileProject;
+  });
+ }
+
+ async saveProfileMedia(user:AuthUser,fields:URLSearchParams,items:CatalogItem[],media:{avatar?:File;banner?:File;removeAvatar?:boolean;removeBanner?:boolean}){
+  const bucket='entra-artist-media';
+  const uploaded:string[]=[];
+  const current=await this.profile(user.username);
+  if(!current)throw new ValidationError('Perfil no encontrado.');
+  const next={avatar_path:media.removeAvatar?null:current.avatar_path,banner_path:media.removeBanner?null:current.banner_path};
+  const saveImage=async(file:File|undefined,kind:'avatar'|'banner')=>{
+   if(!file||file.size===0)return;
+   if(file.size>5*1024*1024)throw new ValidationError('Cada imagen debe pesar 5 MB o menos.');
+   const bytes=Buffer.from(await file.arrayBuffer());
+   const mime=bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png'
+    :bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff?'image/jpeg'
+    :bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'?'image/webp':'';
+   if(!mime)throw new ValidationError('Usa una imagen PNG, JPG o WebP válida.');
+   const extension=mime==='image/png'?'png':mime==='image/jpeg'?'jpg':'webp';
+   const path=user.id+'/'+kind+'-'+crypto.randomUUID()+'.'+extension;
+   const {error}=await db.storage.from(bucket).upload(path,bytes,{contentType:mime,upsert:false,cacheControl:'3600'});
+   if(error)throw new Error('No se pudo guardar la imagen del perfil. '+error.message);
+   uploaded.push(path);
+   if(kind==='avatar')next.avatar_path=path;else next.banner_path=path;
+  };
+  try{
+   await saveImage(media.avatar,'avatar');
+   await saveImage(media.banner,'banner');
+   const input=validatePreferences(fields,items);
+   const {error}=await db.from('profiles').update({...input,...next}).eq('id',user.id);
+   if(error?.code==='23514')throw new ValidationError('Revisa las opciones de tu perfil.');
+   check(error);
+   const removed=[
+    media.removeAvatar||media.avatar?current.avatar_path:null,
+    media.removeBanner||media.banner?current.banner_path:null
+   ].filter((p):p is string=>Boolean(p));
+   if(removed.length)await db.storage.from(bucket).remove(removed);
+  }catch(error){
+   if(uploaded.length)await db.storage.from(bucket).remove(uploaded);
+   throw error;
+  }
+ }
+
+ mediaUrl(path:string|null|undefined){
+  if(!path)return null;
+  return db.storage.from('entra-artist-media').getPublicUrl(path).data.publicUrl;
  }
 
  async publications(owner?:string,ids?:number[]){
