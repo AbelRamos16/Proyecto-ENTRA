@@ -92,8 +92,19 @@ export class ProposalModel{
   if(error)throw new Error('No se pudo actualizar la propuesta.');return !!data?.length;
  }
  async withdraw(id:number,user:AuthUser){
-  const {data,error}=await db.from('entra_proposals').update({status:'withdrawn',decided_at:new Date().toISOString()}).eq('id',id).eq('applicant_id',user.id).eq('status','pending').select('id');
-  if(error)throw new Error('No se pudo retirar la propuesta.');
-  return !!data?.length;
+  const {data,error}=await db.from('entra_proposals').delete().eq('id',id).eq('applicant_id',user.id).eq('status','pending').select('id,project_id,recipient_id,audio_storage_path');
+  if(error)throw new Error('No se pudo eliminar la propuesta.');
+  const proposal=data?.[0];
+  if(!proposal)return false;
+  if(proposal.audio_storage_path){
+   try{await audioStorage.remove([proposal.audio_storage_path]);}
+   catch(error){console.error('[proposal] No se pudo limpiar el audio de la propuesta eliminada:',error instanceof Error?error.message:'Error desconocido');}
+  }
+  const pending=await db.from('entra_proposals').select('id',{count:'exact',head:true}).eq('project_id',proposal.project_id).eq('recipient_id',proposal.recipient_id).eq('status','pending');
+  if(!pending.error&&pending.count===0){
+   const notice=await db.from('entra_notifications').delete().eq('user_id',proposal.recipient_id).eq('project_id',proposal.project_id).eq('kind','proposal');
+   if(notice.error)console.error('[proposal] No se pudo limpiar el aviso de la propuesta eliminada:',notice.error.message);
+  }
+  return true;
  }
 }
