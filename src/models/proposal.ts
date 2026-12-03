@@ -18,7 +18,7 @@ export async function validateProposalAudio(file:File){
   return {bytes,duration,mime};
  }catch{throw new ValidationError('La propuesta debe ser un WAV o MP3 válido de 0,5 a 60 segundos.');}
 }
-export type Proposal={id:number;project_id:number;applicant_id:string;recipient_id:string;message:string;audio_mime:string|null;audio_duration:number|null;audio_storage_path?:string|null;status:'pending'|'accepted'|'rejected'|'withdrawn';created_at:string;projects:{title:string}|null;artist_name?:string};
+export type Proposal={id:number;project_id:number;applicant_id:string;recipient_id:string;message:string;audio_mime:string|null;audio_duration:number|null;audio_storage_path?:string|null;status:'pending'|'accepted'|'rejected'|'withdrawn';created_at:string;projects:{title:string}|null;artist_name?:string;collaboration_id?:number};
 export class ProposalModel{
  async studioProject(id:number,user:AuthUser){
   const {data,error}=await db.from('projects').select('id,title,need,description,bpm,musical_key,audio_duration,hook_start,hook_end,owner_id,profiles!projects_owner_id_fkey(username,display_name)').eq('id',id).eq('publication_status','published').eq('moderation_hidden',false).maybeSingle();
@@ -73,10 +73,16 @@ export class ProposalModel{
   if(received.error||sent.error)throw new Error('No se pudieron cargar las propuestas. Aplica 20261118_audio_proposals.sql.');
   const rows=[...new Map([...(received.data??[]),...(sent.data??[])].map(row=>[row.id,row])).values()] as unknown as Proposal[];
   const ids=[...new Set(rows.flatMap(p=>[p.applicant_id,p.recipient_id]))];
-  if(!ids.length)return rows;
+  const acceptedIds=rows.filter(proposal=>proposal.status==='accepted').map(proposal=>proposal.id);
+  const collaborations=acceptedIds.length
+   ?await db.from('entra_collaborations').select('id,proposal_id').in('proposal_id',acceptedIds)
+   :{data:[],error:null};
+  if(collaborations.error)throw new Error('No se pudieron cargar los chats de las propuestas aceptadas.');
+  const withCollaboration=rows.map(proposal=>({...proposal,collaboration_id:collaborations.data?.find(row=>row.proposal_id===proposal.id)?.id}));
+  if(!ids.length)return withCollaboration;
   const names=await db.from('profiles').select('id,username,display_name').in('id',ids);
   if(names.error)throw new Error('No se pudieron consultar los artistas.');
-  return rows.map(p=>({...p,artist_name:names.data.find(n=>n.id===(p.recipient_id===user.id?p.applicant_id:p.recipient_id))?.display_name||names.data.find(n=>n.id===(p.recipient_id===user.id?p.applicant_id:p.recipient_id))?.username||'Artista'}));
+  return withCollaboration.map(p=>({...p,artist_name:names.data.find(n=>n.id===(p.recipient_id===user.id?p.applicant_id:p.recipient_id))?.display_name||names.data.find(n=>n.id===(p.recipient_id===user.id?p.applicant_id:p.recipient_id))?.username||'Artista'}));
  }
  async audio(id:number,user:AuthUser){
   const {data,error}=await db.from('entra_proposals').select('audio_bytes,audio_storage_path,audio_mime').eq('id',id).or('applicant_id.eq.'+user.id+',recipient_id.eq.'+user.id).maybeSingle();
