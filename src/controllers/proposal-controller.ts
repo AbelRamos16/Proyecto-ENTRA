@@ -31,8 +31,10 @@ export async function proposalController(req:IncomingMessage,res:ServerResponse,
    if(form.get('csrf')!==token){json({error:'La sesión cambió. Recarga la página antes de enviar.'},403);return;}
    if(create){const file=form.get('audio');const id=await model.create(Number(create[1]),user,String(form.get('message')??''),file instanceof File&&file.size?file:undefined,String(form.get('audioPath')??'')||undefined,String(form.get('audioName')??'propuesta.wav'));json({id,url:'/proposals'},201);return;}
    if(withdraw){if(!await model.withdraw(Number(withdraw[1]),user)){html(res,'Propuesta no encontrada o ya revisada.',404);return;}res.writeHead(303,{Location:'/proposals'});res.end();return;}
-   if(!await model.decide(Number(decide![1]),String(form.get('status')??''),user)){html(res,'Propuesta no encontrada o ya revisada.',404);return;}
-   res.writeHead(303,{Location:'/proposals'});res.end();return;
+   const decision=await model.decide(Number(decide![1]),String(form.get('status')??''),user);
+   if(!decision){html(res,'Propuesta no encontrada o ya revisada.',404);return;}
+   const accepted=String(form.get('status')??'')==='accepted';
+   res.writeHead(303,{Location:accepted&&typeof decision==='number'?'/collaborations/'+decision+'/messages':'/proposals'});res.end();return;
   }
   if(req.method!=='GET'){res.setHeader('Allow','GET, POST');json({error:'Método no permitido.'},405);return;}
   if(url.pathname!=='/proposals'){html(res,'Propuesta no encontrada.',404);return;}

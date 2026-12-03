@@ -315,6 +315,22 @@ export class CommunityModel{
  }
 
  async collaborations(user:AuthUser){
+  // Repara colaboraciones aceptadas que no se hubieran creado por el trigger SQL.
+  const accepted=await db.from('entra_proposals')
+   .select('id,project_id,recipient_id,applicant_id')
+   .eq('status','accepted')
+   .or('recipient_id.eq.'+user.id+',applicant_id.eq.'+user.id);
+  check(accepted.error);
+  if(accepted.data?.length){
+   const repaired=await db.from('entra_collaborations').upsert(accepted.data.map(proposal=>({
+    proposal_id:proposal.id,
+    project_id:proposal.project_id,
+    artist_id:proposal.recipient_id,
+    collaborator_id:proposal.applicant_id,
+   })),{onConflict:'proposal_id',ignoreDuplicates:true});
+   check(repaired.error);
+  }
+
   const {data,error}=await db
    .from('entra_collaborations')
    .select('id,proposal_id,project_id,artist_id,collaborator_id,status,created_at,result_note,share_result,closed_at,result_title,result_link,result_audio_path,result_audio_mime,result_label_id,artist_completed,collaborator_completed,artist_share_result,collaborator_share_result,projects(title)')

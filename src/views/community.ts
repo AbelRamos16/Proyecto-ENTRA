@@ -166,7 +166,7 @@ export function libraryView(items:FeedItem[],collaborations:Collaboration[],tab:
   '<nav class="community-tabs" aria-label="Biblioteca">'+
    '<a class="button" href="/projects">Mis proyectos</a>'+
    '<a class="button '+(tab==='saved'?'button--primary':'')+'" href="/library?tab=saved">Guardados</a>'+
-   '<a class="button '+(tab==='collaborations'?'button--primary':'')+'" href="/library?tab=collaborations">Colaboraciones</a>'+
+   '<a class="button '+(tab==='collaborations'?'button--primary':'')+'" href="/collaborations">Colaboraciones</a>'+
   '</nav>';
 
  const states={
@@ -210,12 +210,12 @@ export function libraryView(items:FeedItem[],collaborations:Collaboration[],tab:
   :'<div class="music-grid">'+publicationTiles(items,token,true)+'</div>';
 
  return layout(
-  '<section class="heading"><div><p class="eyebrow">TU ESPACIO PARA CREAR</p><h1>Biblioteca</h1></div></section>'+
+  '<section class="heading"><div><p class="eyebrow">TU ESPACIO PARA CREAR</p><h1>'+(tab==='collaborations'?'Colaboraciones':'Biblioteca')+'</h1></div></section>'+
   (message?'<p class="notice" role="status">'+e(message)+'</p>':'')+
   tabs+
   content,
   token,
-  'library',
+  tab==='collaborations'?'collaborations':'library',
   user.role,
   'library-page'
  );
@@ -231,7 +231,7 @@ export function notificationsView(rows:Notification[],token:string,user:AuthUser
     '<span class="badge">'+(n.read_at?'Leída':'Nueva')+'</span>'+
     '<p>'+e(n.message)+'</p>'+
     '<small class="muted">'+e(new Date(n.created_at).toLocaleString('es-EC',{timeZone:'America/Guayaquil'}))+'</small>'+
-    '<a class="button" href="'+(n.kind==='collaboration'?'/library?tab=collaborations':n.kind==='moderation'?'/projects':'/proposals')+'">Ver detalle ↗</a>'+
+    '<a class="button" href="'+(n.kind==='collaboration'?'/collaborations':n.kind==='moderation'?'/projects':'/proposals')+'">Ver detalle ↗</a>'+
     (!n.read_at?'<form method="post" action="/notifications/'+n.id+'/read">'+hiddenToken(token)+'<button class="button">Marcar leída</button></form>':'')+
    '</article>'
   ).join('')||
@@ -308,7 +308,7 @@ export function artistsDirectory(rows:PublicProfile[],token:string,user:AuthUser
 
 export function collaborationMessagesView(messages:CollaborationMessage[],collaborationId:number,token:string,user:AuthUser){
  return layout(
-  '<a class="back" href="/library?tab=collaborations">← Volver a colaboraciones</a>'+
+  '<a class="back" href="/collaborations">← Volver a colaboraciones</a>'+
   '<section class="heading"><div><p class="eyebrow">CONVERSACIÓN PRIVADA</p><h1>Chat de colaboración</h1></div></section>'+
   '<div class="notification-list">'+
   (messages.map(message=>
@@ -325,7 +325,7 @@ export function collaborationMessagesView(messages:CollaborationMessage[],collab
    '<button class="button button--primary">Enviar</button>'+
   '</form>',
   token,
-  'library',
+  'collaborations',
   user.role
  );
 }

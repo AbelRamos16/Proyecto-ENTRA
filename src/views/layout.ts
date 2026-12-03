@@ -8,6 +8,7 @@ const icons: Record<string, string> = {
   library: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22z"/><path d="M4 5.5v14A2.5 2.5 0 0 1 6.5 17H20"/>',
   profile: '<circle cx="12" cy="8" r="4"/><path d="M5 21a7 7 0 0 1 14 0"/>',
   proposals: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/><path d="M8 12h8M8 9h5"/>',
+  collaborations: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1"/>',
   admin: '<path d="M12 3 4 7v5c0 5 3.4 8 8 9 4.6-1 8-4 8-9V7z"/><path d="M9 12h6M12 9v6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
@@ -17,7 +18,7 @@ const icons: Record<string, string> = {
 const svgIcon = (name: keyof typeof icons) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 
 export function layout(content: string, token: string, section = 'projects', role = '', bodyClass = ''): string {
-  const titles:Record<string,string>={admin:'Administración',feed:'Descubrir',projects:'Proyectos',profile:'Perfil del artista',library:'Biblioteca',notifications:'Notificaciones',proposals:'Propuestas',studio:'Estudio de grabación'};
+  const titles:Record<string,string>={admin:'Administración',feed:'Descubrir',projects:'Proyectos',profile:'Perfil del artista',library:'Biblioteca',collaborations:'Colaboraciones',notifications:'Notificaciones',proposals:'Propuestas',studio:'Estudio de grabación'};
   return `<!doctype html>
 <html lang="es">
 <head>
@@ -42,6 +43,7 @@ export function layout(content: string, token: string, section = 'projects', rol
         <a class="masthead__link ${section === 'feed' ? 'masthead__link--active' : ''}" href="/feed" aria-label="Descubrir">${svgIcon('feed')}<span>Descubrir</span></a>
         <a class="masthead__link ${section === 'projects' ? 'masthead__link--active' : ''}" href="/projects" aria-label="Proyectos">${svgIcon('projects')}<span>Proyectos</span></a>
         <a class="masthead__link ${section === 'library' ? 'masthead__link--active' : ''}" href="/library" aria-label="Biblioteca">${svgIcon('library')}<span>Biblioteca</span></a>
+        <a class="masthead__link ${section === 'collaborations' ? 'masthead__link--active' : ''}" href="/collaborations" aria-label="Colaboraciones">${svgIcon('collaborations')}<span>Colaboraciones</span></a>
         <a class="masthead__link ${section === 'proposals' ? 'masthead__link--active' : ''}" href="/proposals" aria-label="Propuestas">${svgIcon('proposals')}<span>Propuestas</span></a>
         <a class="masthead__link ${section === 'profile' ? 'masthead__link--active' : ''}" href="/profile" aria-label="Perfil">${svgIcon('profile')}<span>Perfil</span></a>
         ${role === 'superadmin' || role === 'admin' ? `<a class="masthead__link ${section === 'admin' ? 'masthead__link--active' : ''}" href="/admin" aria-label="Administración">${svgIcon('admin')}<span>Admin</span></a>` : ''}
@@ -66,8 +68,9 @@ export function layout(content: string, token: string, section = 'projects', rol
     <a class="mobile-dock__link ${section === 'feed' ? 'mobile-dock__link--active' : ''}" data-dock-index="0" href="/feed" aria-label="Descubrir" title="Descubrir">${svgIcon('feed')}<span>Feed</span></a>
     <a class="mobile-dock__link ${section === 'projects' ? 'mobile-dock__link--active' : ''}" data-dock-index="1" href="/projects" aria-label="Proyectos" title="Proyectos">${svgIcon('projects')}<span>Proyectos</span></a>
     <a class="mobile-dock__create" href="/projects/new" aria-label="Crear proyecto" title="Crear proyecto">${svgIcon('plus')}</a>
-    <a class="mobile-dock__link ${section === 'proposals' ? 'mobile-dock__link--active' : ''}" data-dock-index="3" href="/proposals" aria-label="Propuestas" title="Propuestas">${svgIcon('proposals')}<span>Propuestas</span></a>
-    <a class="mobile-dock__link ${section === 'profile' ? 'mobile-dock__link--active' : ''}" data-dock-index="4" href="/profile" aria-label="Perfil" title="Perfil">${svgIcon('profile')}<span>Perfil</span></a>
+    <a class="mobile-dock__link ${section === 'collaborations' ? 'mobile-dock__link--active' : ''}" data-dock-index="3" href="/collaborations" aria-label="Colaboraciones" title="Colaboraciones">${svgIcon('collaborations')}<span>Colabs.</span></a>
+    <a class="mobile-dock__link ${section === 'proposals' ? 'mobile-dock__link--active' : ''}" data-dock-index="4" href="/proposals" aria-label="Propuestas" title="Propuestas">${svgIcon('proposals')}<span>Propuestas</span></a>
+    <a class="mobile-dock__link ${section === 'profile' ? 'mobile-dock__link--active' : ''}" data-dock-index="5" href="/profile" aria-label="Perfil" title="Perfil">${svgIcon('profile')}<span>Perfil</span></a>
   </nav>
 
   <input type="hidden" name="pageToken" value="${escapeHtml(token)}">
