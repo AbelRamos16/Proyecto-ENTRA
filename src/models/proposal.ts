@@ -86,10 +86,20 @@ export class ProposalModel{
   if(typeof data.audio_bytes!=='string'||!/^\\x(?:[0-9a-f]{2})+$/i.test(data.audio_bytes))throw new Error('Audio inválido.');
   return {bytes:new Uint8Array(Buffer.from(data.audio_bytes.slice(2),'hex')),mime:data.audio_mime as string};
  }
- async decide(id:number,status:string,user:AuthUser){
+ async decide(id:number,status:string,user:AuthUser):Promise<number|boolean>{
   if(!['accepted','rejected'].includes(status))throw new ValidationError('Decisión inválida.');
-  const {data,error}=await db.from('entra_proposals').update({status,decided_at:new Date().toISOString()}).eq('id',id).eq('recipient_id',user.id).eq('status','pending').select('id');
-  if(error)throw new Error('No se pudo actualizar la propuesta.');return !!data?.length;
+  const {data,error}=await db.from('entra_proposals').update({status,decided_at:new Date().toISOString()}).eq('id',id).eq('recipient_id',user.id).eq('status','pending').select('id,project_id,recipient_id,applicant_id');
+  if(error)throw new Error('No se pudo actualizar la propuesta.');
+  const proposal=data?.[0];if(!proposal)return false;
+  if(status!=='accepted')return true;
+  const {error:collaborationError}=await db.from('entra_collaborations').upsert({
+   proposal_id:proposal.id,project_id:proposal.project_id,
+   artist_id:proposal.recipient_id,collaborator_id:proposal.applicant_id
+  },{onConflict:'proposal_id',ignoreDuplicates:true});
+  if(collaborationError)throw new Error('La propuesta fue aceptada, pero no se pudo preparar la colaboración.');
+  const collaboration=await db.from('entra_collaborations').select('id').eq('proposal_id',proposal.id).maybeSingle();
+  if(collaboration.error||!collaboration.data)throw new Error('La propuesta fue aceptada, pero no se pudo abrir su chat.');
+  return Number(collaboration.data.id);
  }
  async withdraw(id:number,user:AuthUser){
   const {data,error}=await db.from('entra_proposals').delete().eq('id',id).eq('applicant_id',user.id).eq('status','pending').select('id,project_id,recipient_id,audio_storage_path');

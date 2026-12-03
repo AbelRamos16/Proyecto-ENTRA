@@ -106,7 +106,7 @@ if(notificationButton&&notificationPanel){
   };
   const targetFor=(kind:string,projectId:number|null)=>{
     if(kind==='proposal'||kind==='decision')return projectId&&Number.isSafeInteger(projectId)?'/proposals?project='+projectId:'/proposals';
-    if(kind==='collaboration')return '/library?tab=collaborations';
+    if(kind==='collaboration')return '/collaborations';
     if(projectId&&Number.isSafeInteger(projectId))return '/discover/'+projectId;
     return '/notifications';
   };
